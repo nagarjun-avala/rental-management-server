@@ -1,6 +1,6 @@
 import request from "supertest";
-import { createApp } from "../src/app";
-import { prisma } from "../src/lib/prisma";
+import { createApp } from "../app";
+import { prisma } from "../lib/prisma";
 
 export const app = createApp();
 export const api = () => request(app);

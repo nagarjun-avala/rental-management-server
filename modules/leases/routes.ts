@@ -1,0 +1,243 @@
+import { Router, type Request } from "express";
+import { Prisma, type LeaseStatus } from "../../generated/prisma/client";
+import { z } from "zod";
+import { leaseInputSchema, leaseNoticeSchema, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
+import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
+import { param, parse } from "../../lib/http";
+import { prisma } from "../../lib/prisma";
+import { authUser, requireAuth, requireRole } from "../../middleware/auth";
+
+export const leasesRouter = Router();
+leasesRouter.use(requireAuth);
+
+/*
+ * Lease lifecycle (Phase 1):
+ *   DRAFT --send--> PENDING_TENANT --accept--> ACTIVE --notice--> NOTICE --end--> ENDED
+ *     |               |  \--withdraw--> DRAFT      \------------end-------------/
+ *     \--cancel--> CANCELLED <--decline--/
+ * ACTIVE means both sides agreed. Rent invoicing (Phase 2) starts from startDate.
+ */
+
+const include = {
+  property: { select: { id: true, title: true, locality: true, city: true, addressLine1: true } },
+  owner: { select: { id: true, name: true, email: true } },
+  tenant: { select: { id: true, name: true, email: true } },
+} as const;
+type Row = Prisma.LeaseGetPayload<{ include: typeof include }>;
+
+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+function dto(l: Row): LeaseDTO {
+  return {
+    id: l.id,
+    status: l.status,
+    listingId: l.listingId,
+    propertyId: l.propertyId,
+    ownerId: l.ownerId,
+    tenantId: l.tenantId,
+    startDate: day(l.startDate)!,
+    endDate: day(l.endDate)!,
+    rentPaise: l.rentPaise,
+    depositPaise: l.depositPaise,
+    maintenancePaise: l.maintenancePaise,
+    rentDueDay: l.rentDueDay,
+    noticePeriodDays: l.noticePeriodDays,
+    lockInMonths: l.lockInMonths,
+    escalationBps: l.escalationBps,
+    lateFeeGraceDays: l.lateFeeGraceDays,
+    lateFeePerDayPaise: l.lateFeePerDayPaise,
+    repairCreditCapBps: l.repairCreditCapBps,
+    terms: l.terms,
+    sentAt: iso(l.sentAt),
+    tenantAcceptedAt: iso(l.tenantAcceptedAt),
+    noticeGivenAt: iso(l.noticeGivenAt),
+    noticeGivenById: l.noticeGivenById,
+    moveOutDate: day(l.moveOutDate),
+    endedAt: iso(l.endedAt),
+    createdAt: l.createdAt.toISOString(),
+    property: l.property,
+    owner: l.owner,
+    tenant: l.tenant,
+  };
+}
+
+async function loadForParty(req: Request) {
+  const me = authUser(req);
+  const l = await prisma.lease.findUnique({ where: { id: param(req, "id") }, include });
+  if (!l) throw notFound("Lease");
+  const isOwner = l.ownerId === me.sub;
+  const isTenant = l.tenantId === me.sub;
+  if (!isOwner && !isTenant && me.role !== "ADMIN") throw notFound("Lease");
+  return { l, isOwner: isOwner || me.role === "ADMIN", isTenant };
+}
+
+function expect(l: Row, ...allowed: LeaseStatus[]) {
+  if (!allowed.includes(l.status)) throw conflict(`This lease is ${l.status.toLowerCase().replace("_", " ")}`);
+}
+
+/** Moves the lease, guarded by its current status so concurrent requests cannot both succeed. */
+async function transition(l: Row, from: LeaseStatus[], data: Prisma.LeaseUpdateInput) {
+  try {
+    const r = await prisma.lease.updateMany({ where: { id: l.id, status: { in: from } }, data: data as Prisma.LeaseUpdateManyMutationInput });
+    if (!r.count) throw conflict("This lease changed. Refresh and try again.");
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      throw conflict("This property already has a lease that is pending, active or in notice");
+    }
+    throw e;
+  }
+  return dto(await prisma.lease.findUniqueOrThrow({ where: { id: l.id }, include }));
+}
+
+const startOfToday = () => {
+  const d = new Date();
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+};
+
+// ---------- Read ----------
+leasesRouter.get("/", async (req, res) => {
+  const me = authUser(req);
+  const { status } = parse(z.object({ status: z.enum(LEASE_STATUSES).optional() }), req.query);
+  const where: Prisma.LeaseWhereInput =
+    me.role === "OWNER" ? { ownerId: me.sub } : me.role === "TENANT" ? { tenantId: me.sub } : {};
+  // Tenants never see drafts the owner has not sent yet.
+  if (me.role === "TENANT") where.NOT = { status: "DRAFT" };
+  const rows = await prisma.lease.findMany({ where: { ...where, status }, include, orderBy: { createdAt: "desc" } });
+  res.json({ items: rows.map(dto) });
+});
+
+leasesRouter.get("/:id", async (req, res) => {
+  const { l, isTenant, isOwner } = await loadForParty(req);
+  if (isTenant && !isOwner && l.status === "DRAFT") throw notFound("Lease");
+  res.json(dto(l));
+});
+
+// ---------- Owner ----------
+leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
+  const me = authUser(req);
+  const input = parse(leaseInputSchema, req.body);
+  const listing = await prisma.listing.findUnique({ where: { id: input.listingId }, include: { property: true } });
+  if (!listing) throw notFound("Listing");
+  if (listing.property.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (listing.kind !== "RENT") throw badRequest("Leases can only be created from rent listings");
+  if (!["ACTIVE", "PAUSED", "DRAFT"].includes(listing.status)) throw conflict(`This listing is ${listing.status.toLowerCase()}`);
+
+  const tenant = await prisma.user.findUnique({ where: { email: input.tenantEmail } });
+  if (!tenant || tenant.role !== "TENANT") throw badRequest("No tenant account with that email. Ask them to sign up in the tenant app first.");
+  if (input.enquiryId) {
+    const enq = await prisma.enquiry.findUnique({ where: { id: input.enquiryId } });
+    if (!enq || enq.listingId !== listing.id || enq.fromUserId !== tenant.id) throw badRequest("Enquiry does not match this listing and tenant");
+  }
+
+  const { listingId: _l, tenantEmail: _t, ...terms } = input;
+  const l = await prisma.lease.create({
+    data: { ...terms, listingId: listing.id, propertyId: listing.propertyId, ownerId: listing.property.ownerId, tenantId: tenant.id },
+    include,
+  });
+  res.status(201).json(dto(l));
+});
+
+const leaseUpdateSchema = z
+  .object({
+    startDate: z.coerce.date(),
+    endDate: z.coerce.date(),
+    rentPaise: z.number().int().positive().max(2_147_483_647),
+    depositPaise: z.number().int().nonnegative().max(2_147_483_647),
+    maintenancePaise: z.number().int().nonnegative().max(2_147_483_647),
+    rentDueDay: z.number().int().min(1).max(28),
+    noticePeriodDays: z.number().int().min(0).max(180),
+    lockInMonths: z.number().int().min(0).max(36),
+    escalationBps: z.number().int().min(0).max(5000),
+    lateFeeGraceDays: z.number().int().min(0).max(30),
+    lateFeePerDayPaise: z.number().int().nonnegative().max(2_147_483_647),
+    repairCreditCapBps: z.number().int().min(0).max(10000),
+    terms: z.string().trim().max(20000),
+  })
+  .partial();
+
+leasesRouter.patch("/:id", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "DRAFT");
+  const input = parse(leaseUpdateSchema, req.body);
+  const start = input.startDate ?? l.startDate;
+  const end = input.endDate ?? l.endDate;
+  if (end <= start) throw badRequest("End date must be after start date");
+  res.json(await transition(l, ["DRAFT"], input));
+});
+
+leasesRouter.post("/:id/send", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "DRAFT");
+  if (l.endDate <= startOfToday()) throw badRequest("The lease end date has already passed");
+  res.json(await transition(l, ["DRAFT"], { status: "PENDING_TENANT", sentAt: new Date() }));
+});
+
+leasesRouter.post("/:id/withdraw", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "PENDING_TENANT");
+  res.json(await transition(l, ["PENDING_TENANT"], { status: "DRAFT", sentAt: null }));
+});
+
+leasesRouter.post("/:id/cancel", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "DRAFT", "PENDING_TENANT");
+  res.json(await transition(l, ["DRAFT", "PENDING_TENANT"], { status: "CANCELLED" }));
+});
+
+leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "ACTIVE", "NOTICE");
+  const out = await transition(l, ["ACTIVE", "NOTICE"], { status: "ENDED", endedAt: new Date() });
+  // The tenancy is over: retire the LET listing so the owner can relist.
+  await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
+  res.json(out);
+});
+
+// ---------- Tenant ----------
+leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
+  const { l, isTenant } = await loadForParty(req);
+  if (!isTenant) throw forbidden();
+  expect(l, "PENDING_TENANT");
+  const out = await transition(l, ["PENDING_TENANT"], { status: "ACTIVE", tenantAcceptedAt: new Date() });
+  await prisma.$transaction([
+    prisma.listing.update({ where: { id: l.listingId }, data: { status: "LET" } }),
+    prisma.enquiry.updateMany({ where: { listingId: l.listingId, status: { in: ["NEW", "RESPONDED", "SHORTLISTED"] } }, data: { status: "CLOSED" } }),
+  ]);
+  res.json(out);
+});
+
+leasesRouter.post("/:id/decline", requireRole("TENANT"), async (req, res) => {
+  const { l, isTenant } = await loadForParty(req);
+  if (!isTenant) throw forbidden();
+  expect(l, "PENDING_TENANT");
+  res.json(await transition(l, ["PENDING_TENANT"], { status: "CANCELLED" }));
+});
+
+// ---------- Either party ----------
+leasesRouter.post("/:id/notice", async (req, res) => {
+  const me = authUser(req);
+  const { l, isOwner, isTenant } = await loadForParty(req);
+  if (!isOwner && !isTenant) throw forbidden();
+  expect(l, "ACTIVE");
+  const { moveOutDate, reason } = parse(leaseNoticeSchema, req.body);
+  const earliest = new Date(startOfToday().getTime() + l.noticePeriodDays * 86_400_000);
+  if (moveOutDate < earliest) {
+    throw badRequest(`Move-out must be at least ${l.noticePeriodDays} days from today (${earliest.toISOString().slice(0, 10)} or later)`);
+  }
+  if (moveOutDate > l.endDate) throw badRequest("Move-out cannot be after the lease end date");
+  res.json(
+    await transition(l, ["ACTIVE"], {
+      status: "NOTICE",
+      noticeGivenAt: new Date(),
+      noticeGivenById: me.sub,
+      noticeReason: reason,
+      moveOutDate,
+    }),
+  );
+});

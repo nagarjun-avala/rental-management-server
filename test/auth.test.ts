@@ -77,7 +77,7 @@ describe("auth", () => {
   });
 
   it("revokes the whole family when a long-rotated token is replayed", async () => {
-    const { prisma } = await import("../src/lib/prisma");
+    const { prisma } = await import("../lib/prisma");
     const { cookie } = await signup("TENANT");
     const r1 = await api().post("/auth/refresh").set(TENANT).set("Cookie", cookie);
     const latest = String(r1.headers["set-cookie"]).split(";")[0];

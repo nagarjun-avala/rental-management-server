@@ -1,10 +1,17 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "target": "ES2023",
-    "strict": true,
-    "esModuleInterop": true,
-    "ignoreDeprecations": "6.0"
-  }
+    "module": "commonjs",
+    // "moduleResolution": "node",
+    "outDir": "dist",
+    "rootDir": ".",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "test",
+    "prisma/seed.ts",
+    "generated"
+, "modules", "app.ts", "config.ts", "server.ts", "middleware", "lib", "contracts"  ]
 }
