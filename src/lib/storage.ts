@@ -1,0 +1,98 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { config } from "../config";
+
+export interface UploadTarget {
+  url: string;
+  method: "PUT";
+  headers: Record<string, string>;
+  expiresInSeconds: number;
+}
+
+export interface Storage {
+  createUploadUrl(key: string, contentType: string, sizeBytes: number): Promise<UploadTarget>;
+  publicUrl(key: string): Promise<string>;
+  /** Returns size in bytes, or null if the object does not exist. */
+  head(key: string): Promise<number | null>;
+  remove(key: string): Promise<void>;
+}
+
+const UPLOAD_TTL = 600;
+
+// ---------- S3-compatible (AWS S3, MinIO, Cloudflare R2) ----------
+class S3Storage implements Storage {
+  private client = new S3Client({
+    region: config.S3_REGION,
+    endpoint: config.S3_ENDPOINT,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
+    credentials:
+      config.S3_ACCESS_KEY_ID && config.S3_SECRET_ACCESS_KEY
+        ? { accessKeyId: config.S3_ACCESS_KEY_ID, secretAccessKey: config.S3_SECRET_ACCESS_KEY }
+        : undefined,
+  });
+
+  async createUploadUrl(key: string, contentType: string, sizeBytes: number): Promise<UploadTarget> {
+    const cmd = new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: key, ContentType: contentType, ContentLength: sizeBytes });
+    const url = await getSignedUrl(this.client, cmd, { expiresIn: UPLOAD_TTL });
+    return { url, method: "PUT", headers: { "Content-Type": contentType }, expiresInSeconds: UPLOAD_TTL };
+  }
+
+  async publicUrl(key: string): Promise<string> {
+    if (config.S3_PUBLIC_BASE_URL) return `${config.S3_PUBLIC_BASE_URL.replace(/\/$/, "")}/${key}`;
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
+  }
+
+  async head(key: string): Promise<number | null> {
+    try {
+      const r = await this.client.send(new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+      return r.ContentLength ?? 0;
+    } catch {
+      return null;
+    }
+  }
+
+  async remove(key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+  }
+}
+
+// ---------- Local disk (development only) ----------
+// Mimics presigned URLs: PUT/GET /uploads/<key>?exp=..&sig=.. served by the uploads router.
+export function signLocal(method: string, key: string, exp: number): string {
+  return crypto.createHmac("sha256", config.JWT_ACCESS_SECRET).update(`${method}:${key}:${exp}`).digest("base64url");
+}
+
+export function localPath(key: string): string {
+  const root = path.resolve(config.LOCAL_UPLOAD_DIR);
+  const p = path.resolve(root, key);
+  if (!p.startsWith(root + path.sep)) throw new Error("Bad key");
+  return p;
+}
+
+class LocalStorage implements Storage {
+  private signed(method: string, key: string, ttl: number) {
+    const exp = Math.floor(Date.now() / 1000) + ttl;
+    return `${config.PUBLIC_API_URL}/uploads/${key}?exp=${exp}&sig=${signLocal(method, key, exp)}`;
+  }
+  async createUploadUrl(key: string, contentType: string): Promise<UploadTarget> {
+    return { url: this.signed("PUT", key, UPLOAD_TTL), method: "PUT", headers: { "Content-Type": contentType }, expiresInSeconds: UPLOAD_TTL };
+  }
+  async publicUrl(key: string): Promise<string> {
+    return `${config.PUBLIC_API_URL}/uploads/${key}`;
+  }
+  async head(key: string): Promise<number | null> {
+    try {
+      return (await fs.stat(localPath(key))).size;
+    } catch {
+      return null;
+    }
+  }
+  async remove(key: string): Promise<void> {
+    await fs.rm(localPath(key), { force: true });
+  }
+}
+
+export const storage: Storage = config.STORAGE_DRIVER === "s3" ? new S3Storage() : new LocalStorage();

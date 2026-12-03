@@ -1,0 +1,283 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  OWNER
+  TENANT
+  ADMIN
+}
+
+enum PropertyType {
+  APARTMENT
+  INDEPENDENT_HOUSE
+  VILLA
+  STUDIO
+  PG_ROOM
+  PLOT
+}
+
+enum Furnishing {
+  UNFURNISHED
+  SEMI_FURNISHED
+  FULLY_FURNISHED
+}
+
+enum ListingKind {
+  RENT
+  SALE
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  LET
+  SOLD
+  ARCHIVED
+}
+
+enum TenantPreference {
+  ANY
+  FAMILY
+  BACHELORS
+  WORKING_PROFESSIONALS
+  STUDENTS
+}
+
+enum EnquiryStatus {
+  NEW
+  RESPONDED
+  SHORTLISTED
+  REJECTED
+  CLOSED
+}
+
+enum LeaseStatus {
+  DRAFT
+  PENDING_TENANT
+  ACTIVE
+  NOTICE
+  ENDED
+  CANCELLED
+}
+
+enum PhotoStatus {
+  PENDING
+  READY
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  phone        String?
+  name         String
+  passwordHash String
+  role         Role
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  refreshTokens  RefreshToken[]
+  properties     Property[]
+  enquiries      Enquiry[]
+  savedSearches  SavedSearch[]
+  leasesAsOwner  Lease[]        @relation("LeaseOwner")
+  leasesAsTenant Lease[]        @relation("LeaseTenant")
+
+  @@map("users")
+}
+
+/// Opaque refresh tokens, stored hashed. Rotated on every use; reusing a rotated token revokes its whole family.
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  familyId   String
+  app        String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Property {
+  id           String       @id @default(cuid())
+  ownerId      String
+  owner        User         @relation(fields: [ownerId], references: [id])
+  title        String
+  type         PropertyType
+  addressLine1 String
+  addressLine2 String?
+  locality     String
+  city         String
+  state        String
+  pincode      String
+  latitude     Float?
+  longitude    Float?
+  bedrooms     Int
+  bathrooms    Int
+  areaSqft     Int?
+  floor        Int?
+  totalFloors  Int?
+  furnishing   Furnishing
+  amenities    String[]
+  deletedAt    DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  photos   PropertyPhoto[]
+  listings Listing[]
+  leases   Lease[]
+
+  @@index([ownerId])
+  @@index([city, locality])
+  @@map("properties")
+}
+
+model PropertyPhoto {
+  id          String      @id @default(cuid())
+  propertyId  String
+  property    Property    @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  storageKey  String      @unique
+  contentType String
+  sizeBytes   Int
+  sortOrder   Int         @default(0)
+  status      PhotoStatus @default(PENDING)
+  createdAt   DateTime    @default(now())
+
+  @@index([propertyId, sortOrder])
+  @@map("property_photos")
+}
+
+/// A property can have many listings over time (one RENT per tenancy, or a SALE). Only one live listing per kind.
+model Listing {
+  id               String            @id @default(cuid())
+  propertyId       String
+  property         Property          @relation(fields: [propertyId], references: [id])
+  kind             ListingKind
+  status           ListingStatus     @default(DRAFT)
+  title            String
+  description      String            @default("")
+  availableFrom    DateTime          @db.Date
+  houseRules       String[]
+  // RENT fields
+  rentPaise        Int?
+  depositPaise     Int?
+  maintenancePaise Int?
+  minLeaseMonths   Int?
+  preferredTenants TenantPreference?
+  petsAllowed      Boolean?
+  // SALE fields (BigInt: sale prices can exceed Int range in paise)
+  salePricePaise   BigInt?
+  priceNegotiable  Boolean?
+  /// Denormalised sort/filter price: rentPaise for RENT, salePricePaise for SALE.
+  pricePaise       BigInt
+  /// Phase 4: optional minimum HomeTrust score for applicants.
+  minScore         Int?
+  publishedAt      DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  enquiries Enquiry[]
+  leases    Lease[]
+
+  @@index([kind, status, pricePaise])
+  @@index([propertyId])
+  @@map("listings")
+}
+
+/// Rent listings: an application/visit request. Sale listings: a simple enquiry (no transaction flow yet).
+model Enquiry {
+  id         String        @id @default(cuid())
+  listingId  String
+  listing    Listing       @relation(fields: [listingId], references: [id])
+  fromUserId String
+  fromUser   User          @relation(fields: [fromUserId], references: [id])
+  message    String
+  phone      String?
+  moveInDate DateTime?     @db.Date
+  status     EnquiryStatus @default(NEW)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  lease Lease?
+
+  @@unique([listingId, fromUserId])
+  @@map("enquiries")
+}
+
+model SavedSearch {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  filters   Json
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("saved_searches")
+}
+
+/// The anchor for Phase 2+ : rent_invoices, payments, ledger_entries, tickets, expenses and reviews all hang off a lease.
+model Lease {
+  id                 String      @id @default(cuid())
+  status             LeaseStatus @default(DRAFT)
+  listingId          String
+  listing            Listing     @relation(fields: [listingId], references: [id])
+  propertyId         String
+  property           Property    @relation(fields: [propertyId], references: [id])
+  ownerId            String
+  owner              User        @relation("LeaseOwner", fields: [ownerId], references: [id])
+  tenantId           String
+  tenant             User        @relation("LeaseTenant", fields: [tenantId], references: [id])
+  enquiryId          String?     @unique
+  enquiry            Enquiry?    @relation(fields: [enquiryId], references: [id])
+  startDate          DateTime    @db.Date
+  endDate            DateTime    @db.Date
+  rentPaise          Int
+  depositPaise       Int
+  maintenancePaise   Int         @default(0)
+  rentDueDay         Int         @default(5)
+  noticePeriodDays   Int         @default(30)
+  lockInMonths       Int         @default(0)
+  escalationBps      Int         @default(500)
+  lateFeeGraceDays   Int         @default(3)
+  lateFeePerDayPaise Int         @default(0)
+  /// Max tenant repair credit per month, basis points of one month's rent (Phase 3).
+  repairCreditCapBps Int         @default(3000)
+  terms              String      @default("")
+  /// Phase 2+: generated agreement PDF in object storage.
+  agreementKey       String?
+  sentAt             DateTime?
+  tenantAcceptedAt   DateTime?
+  noticeGivenAt      DateTime?
+  noticeGivenById    String?
+  noticeReason       String?
+  moveOutDate        DateTime?   @db.Date
+  endedAt            DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  @@index([ownerId, status])
+  @@index([tenantId, status])
+  @@index([propertyId, status])
+  @@map("leases")
+}

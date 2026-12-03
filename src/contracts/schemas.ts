@@ -1,0 +1,200 @@
+import { z } from "zod";
+import {
+  ENQUIRY_STATUSES,
+  FURNISHING,
+  LEASE_STATUSES,
+  LISTING_KINDS,
+  LISTING_STATUSES,
+  PROPERTY_TYPES,
+  SIGNUP_ROLES,
+  TENANT_PREFERENCES,
+} from "./enums";
+
+/** Integer paise, non-negative, capped at ₹100 crore to catch unit mistakes. */
+export const paise = z.number().int().nonnegative().max(100_00_00_000_00);
+/** Paise that fit a Postgres INT (≈ ₹2.1 crore): rent, deposit, fees. */
+export const intPaise = z.number().int().nonnegative().max(2_147_483_647);
+const isoDate = z.coerce.date();
+const id = z.string().min(1).max(64);
+const indianPhone = z
+  .string()
+  .regex(/^(\+91)?[6-9]\d{9}$/, "Enter a 10-digit Indian mobile number");
+const pincode = z.string().regex(/^[1-9]\d{5}$/, "Enter a 6-digit PIN code");
+
+// ---------- Auth ----------
+export const registerSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().toLowerCase().email(),
+  phone: indianPhone.optional(),
+  password: z.string().min(8, "At least 8 characters").max(128),
+  role: z.enum(SIGNUP_ROLES),
+});
+export type RegisterInput = z.infer<typeof registerSchema>;
+
+export const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  password: z.string().min(1).max(128),
+});
+export type LoginInput = z.infer<typeof loginSchema>;
+
+// ---------- Properties ----------
+export const propertyInputSchema = z.object({
+  title: z.string().trim().min(3).max(120),
+  type: z.enum(PROPERTY_TYPES),
+  addressLine1: z.string().trim().min(3).max(200),
+  addressLine2: z.string().trim().max(200).optional(),
+  locality: z.string().trim().min(2).max(100),
+  city: z.string().trim().min(2).max(80),
+  state: z.string().trim().min(2).max(80),
+  pincode,
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+  bedrooms: z.number().int().min(0).max(20),
+  bathrooms: z.number().int().min(0).max(20),
+  areaSqft: z.number().int().positive().max(1_000_000).optional(),
+  floor: z.number().int().min(-5).max(200).optional(),
+  totalFloors: z.number().int().min(0).max(200).optional(),
+  furnishing: z.enum(FURNISHING),
+  amenities: z.array(z.string().trim().min(1).max(40)).max(40).default([]),
+});
+export type PropertyInput = z.infer<typeof propertyInputSchema>;
+export const propertyUpdateSchema = propertyInputSchema.partial();
+
+export const photoUploadRequestSchema = z.object({
+  contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+  sizeBytes: z.number().int().positive().max(10 * 1024 * 1024, "Max 10 MB per photo"),
+});
+export const photoReorderSchema = z.object({ photoIds: z.array(id).min(1).max(50) });
+
+// ---------- Listings ----------
+const listingBase = z.object({
+  propertyId: id,
+  title: z.string().trim().min(5).max(140),
+  description: z.string().trim().max(5000).default(""),
+  availableFrom: isoDate,
+  houseRules: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
+});
+
+export const rentListingSchema = listingBase.extend({
+  kind: z.literal("RENT"),
+  rentPaise: intPaise.positive(),
+  depositPaise: intPaise,
+  maintenancePaise: intPaise.default(0),
+  minLeaseMonths: z.number().int().min(1).max(60).default(11),
+  preferredTenants: z.enum(TENANT_PREFERENCES).default("ANY"),
+  petsAllowed: z.boolean().default(false),
+});
+
+export const saleListingSchema = listingBase.extend({
+  kind: z.literal("SALE"),
+  salePricePaise: paise.positive(),
+  priceNegotiable: z.boolean().default(true),
+});
+
+export const listingInputSchema = z.discriminatedUnion("kind", [rentListingSchema, saleListingSchema]);
+export type ListingInput = z.infer<typeof listingInputSchema>;
+
+/** Kind and property cannot change after creation. */
+export const listingUpdateSchema = z
+  .object({
+    title: z.string().trim().min(5).max(140),
+    description: z.string().trim().max(5000),
+    availableFrom: isoDate,
+    houseRules: z.array(z.string().trim().min(1).max(200)).max(30),
+    rentPaise: intPaise.positive(),
+    depositPaise: intPaise,
+    maintenancePaise: intPaise,
+    minLeaseMonths: z.number().int().min(1).max(60),
+    preferredTenants: z.enum(TENANT_PREFERENCES),
+    petsAllowed: z.boolean(),
+    salePricePaise: paise.positive(),
+    priceNegotiable: z.boolean(),
+  })
+  .partial();
+export type ListingUpdate = z.infer<typeof listingUpdateSchema>;
+
+export const listingStatusChangeSchema = z.object({
+  status: z.enum(["ACTIVE", "PAUSED", "ARCHIVED", "SOLD"]),
+});
+
+// ---------- Search ----------
+const boolParam = z
+  .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
+  .transform((v) => v === true || v === "true" || v === "1");
+const csv = <T extends readonly [string, ...string[]]>(values: T) =>
+  z
+    .union([z.array(z.enum(values)), z.string()])
+    .transform((v) => (Array.isArray(v) ? v : v.split(",").filter(Boolean)))
+    .pipe(z.array(z.enum(values)));
+
+export const SEARCH_SORTS = ["newest", "price_asc", "price_desc", "available_soonest"] as const;
+
+/** Query-string filters for GET /listings. Prices are paise. */
+export const listingSearchSchema = z.object({
+  kind: z.enum(LISTING_KINDS).default("RENT"),
+  q: z.string().trim().max(100).optional(),
+  city: z.string().trim().max(80).optional(),
+  locality: z.string().trim().max(100).optional(),
+  minPrice: z.coerce.number().int().nonnegative().optional(),
+  maxPrice: z.coerce.number().int().nonnegative().optional(),
+  minBedrooms: z.coerce.number().int().min(0).max(20).optional(),
+  propertyTypes: csv(PROPERTY_TYPES).optional(),
+  furnishing: csv(FURNISHING).optional(),
+  preferredTenants: z.enum(TENANT_PREFERENCES).optional(),
+  petsAllowed: boolParam.optional(),
+  availableBy: isoDate.optional(),
+  sort: z.enum(SEARCH_SORTS).default("newest"),
+  page: z.coerce.number().int().min(1).max(1000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type ListingSearch = z.infer<typeof listingSearchSchema>;
+export type ListingSearchQuery = z.input<typeof listingSearchSchema>;
+
+export const savedSearchInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  filters: listingSearchSchema.omit({ page: true, pageSize: true }).partial(),
+});
+
+// ---------- Enquiries ----------
+export const enquiryInputSchema = z.object({
+  message: z.string().trim().min(5).max(2000),
+  phone: indianPhone.optional(),
+  /** Rent only: when the tenant would like to move in. */
+  moveInDate: isoDate.optional(),
+});
+export const enquiryStatusSchema = z.object({ status: z.enum(ENQUIRY_STATUSES) });
+
+// ---------- Leases ----------
+export const leaseInputSchema = z
+  .object({
+    listingId: id,
+    /** Tenant is identified by email; they must already have a tenant account. */
+    tenantEmail: z.string().trim().toLowerCase().email(),
+    enquiryId: id.optional(),
+    startDate: isoDate,
+    endDate: isoDate,
+    rentPaise: intPaise.positive(),
+    depositPaise: intPaise,
+    maintenancePaise: intPaise.default(0),
+    /** Day of month rent is due, 1-28 so it exists in every month. */
+    rentDueDay: z.number().int().min(1).max(28).default(5),
+    noticePeriodDays: z.number().int().min(0).max(180).default(30),
+    lockInMonths: z.number().int().min(0).max(36).default(0),
+    /** Annual escalation in basis points, e.g. 500 = 5%. */
+    escalationBps: z.number().int().min(0).max(5000).default(500),
+    lateFeeGraceDays: z.number().int().min(0).max(30).default(3),
+    lateFeePerDayPaise: intPaise.default(0),
+    /** Cap on tenant repair credits per month, basis points of one month's rent (whiteboard: 30%). */
+    repairCreditCapBps: z.number().int().min(0).max(10000).default(3000),
+    terms: z.string().trim().max(20000).default(""),
+  })
+  .refine((v) => v.endDate > v.startDate, { message: "End date must be after start date", path: ["endDate"] });
+export type LeaseInput = z.infer<typeof leaseInputSchema>;
+
+export const leaseNoticeSchema = z.object({
+  /** Last day of tenancy requested by whoever gives notice. */
+  moveOutDate: isoDate,
+  reason: z.string().trim().max(1000).optional(),
+});
+
+export const statusEnums = { LEASE_STATUSES, LISTING_STATUSES };

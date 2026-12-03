@@ -1,0 +1,69 @@
+import request from "supertest";
+import { createApp } from "../src/app";
+import { prisma } from "../src/lib/prisma";
+
+export const app = createApp();
+export const api = () => request(app);
+
+export async function resetDb() {
+  await prisma.$executeRawUnsafe(
+    `TRUNCATE "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+  );
+}
+
+let n = 0;
+export async function signup(role: "OWNER" | "TENANT", overrides: Record<string, unknown> = {}) {
+  n += 1;
+  const appName = role === "OWNER" ? "owner" : "tenant";
+  const body = { name: `${role} ${n}`, email: `${role.toLowerCase()}${n}@example.com`, password: "password123", role, ...overrides };
+  const res = await api().post("/auth/register").set("x-homeledger-app", appName).send(body);
+  if (res.status !== 201) throw new Error(`signup failed: ${res.status} ${JSON.stringify(res.body)}`);
+  const cookie = ([] as string[]).concat(res.headers["set-cookie"] ?? [])[0];
+  return { token: res.body.accessToken as string, user: res.body.user, cookie, email: body.email as string };
+}
+
+export const propertyBody = (over: Record<string, unknown> = {}) => ({
+  title: "2BHK near Metro",
+  type: "APARTMENT",
+  addressLine1: "Flat 402, Lake View Apartments",
+  locality: "Indiranagar",
+  city: "Bengaluru",
+  state: "Karnataka",
+  pincode: "560038",
+  bedrooms: 2,
+  bathrooms: 2,
+  areaSqft: 1100,
+  furnishing: "SEMI_FURNISHED",
+  amenities: ["Lift", "Parking"],
+  ...over,
+});
+
+export async function createProperty(token: string, over: Record<string, unknown> = {}) {
+  const res = await api().post("/properties").auth(token, { type: "bearer" }).send(propertyBody(over));
+  if (res.status !== 201) throw new Error(JSON.stringify(res.body));
+  return res.body;
+}
+
+export async function createRentListing(token: string, propertyId: string, over: Record<string, unknown> = {}, publish = true) {
+  const res = await api()
+    .post("/listings")
+    .auth(token, { type: "bearer" })
+    .send({
+      kind: "RENT",
+      propertyId,
+      title: "Sunny 2BHK in Indiranagar",
+      description: "Close to metro and parks",
+      availableFrom: "2027-01-01",
+      rentPaise: 35_000_00,
+      depositPaise: 1_05_000_00,
+      houseRules: ["No smoking"],
+      ...over,
+    });
+  if (res.status !== 201) throw new Error(JSON.stringify(res.body));
+  if (publish) {
+    const p = await api().post(`/listings/${res.body.id}/status`).auth(token, { type: "bearer" }).send({ status: "ACTIVE" });
+    if (p.status !== 200) throw new Error(JSON.stringify(p.body));
+    return p.body;
+  }
+  return res.body;
+}
