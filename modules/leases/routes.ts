@@ -68,8 +68,8 @@ async function loadForParty(req: Request) {
   if (!l) throw notFound("Lease");
   const isOwner = l.ownerId === me.sub;
   const isTenant = l.tenantId === me.sub;
-  if (!isOwner && !isTenant && me.role !== "ADMIN") throw notFound("Lease");
-  return { l, isOwner: isOwner || me.role === "ADMIN", isTenant };
+  if (!isOwner && !isTenant) throw notFound("Lease");
+  return { l, isOwner, isTenant };
 }
 
 function expect(l: Row, ...allowed: LeaseStatus[]) {
@@ -119,7 +119,7 @@ leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
   const input = parse(leaseInputSchema, req.body);
   const listing = await prisma.listing.findUnique({ where: { id: input.listingId }, include: { property: true } });
   if (!listing) throw notFound("Listing");
-  if (listing.property.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (listing.property.ownerId !== me.sub) throw forbidden();
   if (listing.kind !== "RENT") throw badRequest("Leases can only be created from rent listings");
   if (!["ACTIVE", "PAUSED", "DRAFT"].includes(listing.status)) throw conflict(`This listing is ${listing.status.toLowerCase()}`);
 

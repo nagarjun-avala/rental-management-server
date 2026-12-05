@@ -1,32 +1,40 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client";
-import { adminAuditQuerySchema, type AdminAuditListDTO, type AdminStatsDTO } from "../../contracts";
+import { adminAuditQuerySchema, adminCan, type AdminAuditListDTO, type AdminStatsDTO } from "../../contracts";
 import { parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
-import { requireAdmin } from "../../middleware/auth";
 import { auditDTO, auditInclude } from "./audit";
+import { adminAuthRouter } from "./auth";
+import { requireAdmin, requirePermission } from "./guard";
 import { adminListingsRouter } from "./listings";
+import { adminTeamRouter } from "./team";
 import { adminUsersRouter } from "./users";
 
 /**
- * Admin console API. Every route needs an ADMIN signed in to the admin app.
+ * Admin console API. Admins are a separate table with their own roles (contracts: ADMIN_ROLE_PERMISSIONS).
+ * /admin/auth is public (sign-in); everything else needs an admin token plus the right permission.
  * Every write goes through recordAudit, in the same transaction as the change.
  */
 export const adminRouter = Router();
+adminRouter.use("/auth", adminAuthRouter);
 adminRouter.use(requireAdmin);
-adminRouter.use("/users", adminUsersRouter);
-adminRouter.use("/listings", adminListingsRouter);
+adminRouter.use("/users", requirePermission("users.read"), adminUsersRouter);
+adminRouter.use("/listings", requirePermission("listings.read"), adminListingsRouter);
+adminRouter.use("/team", requirePermission("admins.manage"), adminTeamRouter);
 
 const DAY = 86_400_000;
 
-adminRouter.get("/stats", async (_req, res) => {
+adminRouter.get("/stats", async (req, res) => {
+  // Recent admin actions are audit data, so only roles that can read the audit log get them.
+  const canAudit = adminCan(req.admin!.role, "audit.read");
   const since = new Date(Date.now() - 30 * DAY);
   const start = new Date(since);
   start.setUTCHours(0, 0, 0, 0);
 
-  const [roleCounts, disabled, newUsers, live, newListings, reported, takenDown, leaseCounts, newLeases, signupRows, cityRows, recent] =
+  const [roleCounts, activeAdmins, disabled, newUsers, live, newListings, reported, takenDown, leaseCounts, newLeases, signupRows, cityRows, recent] =
     await Promise.all([
       prisma.user.groupBy({ by: ["role"], _count: { _all: true } }),
+      prisma.admin.count({ where: { isActive: true } }),
       prisma.user.count({ where: { isActive: false } }),
       prisma.user.count({ where: { createdAt: { gte: since }, role: { in: ["OWNER", "TENANT"] } } }),
       prisma.listing.count({ where: { status: "ACTIVE" } }),
@@ -42,7 +50,7 @@ adminRouter.get("/stats", async (_req, res) => {
       prisma.$queryRaw<{ city: string; n: bigint }[]>`
         SELECT p.city, count(*) AS n FROM listings l JOIN properties p ON p.id = l."propertyId"
         WHERE l.status = 'ACTIVE' GROUP BY p.city ORDER BY n DESC, p.city LIMIT 8`,
-      prisma.adminAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: auditInclude }),
+      canAudit ? prisma.adminAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: auditInclude }) : Promise.resolve([]),
     ]);
 
   const role = (r: string) => roleCounts.find((c) => c.role === r)?._count._all ?? 0;
@@ -60,10 +68,10 @@ adminRouter.get("/stats", async (_req, res) => {
       total: roleCounts.reduce((a, c) => a + c._count._all, 0),
       owners: role("OWNER"),
       tenants: role("TENANT"),
-      admins: role("ADMIN"),
       disabled,
       newLast30Days: newUsers,
     },
+    admins: { active: activeAdmins },
     listings: { live, newLast30Days: newListings, reported, takenDown },
     leases: { active: lease("ACTIVE"), notice: lease("NOTICE"), pending: lease("PENDING_TENANT"), newLast30Days: newLeases },
     signups,
@@ -73,7 +81,7 @@ adminRouter.get("/stats", async (_req, res) => {
   res.json(body);
 });
 
-adminRouter.get("/audit", async (req, res) => {
+adminRouter.get("/audit", requirePermission("audit.read"), async (req, res) => {
   const { action, adminId, targetId, q, days, page, pageSize } = parse(adminAuditQuerySchema, req.query);
   const where: Prisma.AdminAuditLogWhereInput = {
     ...(action ? { action } : {}),
@@ -87,7 +95,7 @@ adminRouter.get("/audit", async (req, res) => {
   const [rows, total, admins] = await Promise.all([
     prisma.adminAuditLog.findMany({ where, include: auditInclude, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.adminAuditLog.count({ where }),
-    prisma.user.findMany({ where: { role: "ADMIN" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    prisma.admin.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
   const body: AdminAuditListDTO = { items: rows.map(auditDTO), page, pageSize, total, admins };
   res.json(body);

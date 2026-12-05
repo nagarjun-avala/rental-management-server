@@ -23,7 +23,7 @@ export async function ownedProperty(req: Request, id: string) {
   const me = authUser(req);
   const p = await prisma.property.findFirst({ where: { id, deletedAt: null }, include: { photos: true } });
   if (!p) throw notFound("Property");
-  if (p.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (p.ownerId !== me.sub) throw forbidden();
   return p;
 }
 

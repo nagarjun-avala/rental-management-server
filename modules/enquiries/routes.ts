@@ -31,7 +31,7 @@ enquiriesRouter.patch("/:id", requireRole("OWNER"), async (req, res) => {
   const me = authUser(req);
   const e = await prisma.enquiry.findUnique({ where: { id: param(req, "id") }, include: { listing: { include: { property: true } } } });
   if (!e) throw notFound("Enquiry");
-  if (e.listing.property.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (e.listing.property.ownerId !== me.sub) throw forbidden();
   const { status } = parse(enquiryStatusSchema, req.body);
   const updated = await prisma.enquiry.update({ where: { id: e.id }, data: { status }, include: enquiryInclude });
   res.json(enquiryDTO(updated));

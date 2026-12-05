@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client";
 import {
+  adminCan,
   adminListingsQuerySchema,
   adminNoteSchema,
   adminTakedownSchema,
@@ -14,6 +15,7 @@ import { prisma } from "../../lib/prisma";
 import { storage } from "../../lib/storage";
 import { listingDTO, listingInclude } from "../listings/serialize";
 import { auditDTO, auditInclude, recordAudit } from "./audit";
+import { requirePermission } from "./guard";
 
 export const adminListingsRouter = Router();
 
@@ -99,7 +101,7 @@ adminListingsRouter.get("/", async (req, res) => {
   res.json(body);
 });
 
-async function loadDetail(id: string): Promise<AdminListingDetailDTO> {
+async function loadDetail(id: string, showHistory: boolean): Promise<AdminListingDetailDTO> {
   const l = await prisma.listing.findUnique({ where: { id }, include: listingInclude });
   if (!l) throw notFound("Listing");
   const [owner, enquiryCount, reports, history] = await Promise.all([
@@ -110,7 +112,10 @@ async function loadDetail(id: string): Promise<AdminListingDetailDTO> {
       orderBy: [{ status: "asc" }, { createdAt: "desc" }],
       include: { reporter: { select: { id: true, name: true, role: true } } },
     }),
-    prisma.adminAuditLog.findMany({ where: { targetType: "listing", targetId: id }, orderBy: { createdAt: "desc" }, take: 20, include: auditInclude }),
+    // Admin history is audit data: only roles that can read the audit log see it.
+    showHistory
+      ? prisma.adminAuditLog.findMany({ where: { targetType: "listing", targetId: id }, orderBy: { createdAt: "desc" }, take: 20, include: auditInclude })
+      : Promise.resolve([]),
   ]);
   return {
     listing: await listingDTO(l, true),
@@ -129,11 +134,11 @@ async function loadDetail(id: string): Promise<AdminListingDetailDTO> {
 }
 
 adminListingsRouter.get("/:id", async (req, res) => {
-  res.json(await loadDetail(param(req, "id")));
+  res.json(await loadDetail(param(req, "id"), adminCan(req.admin!.role, "audit.read")));
 });
 
 /** Take a listing down: archive it, record why (the owner sees the reason) and close open reports as actioned. */
-adminListingsRouter.post("/:id/takedown", async (req, res) => {
+adminListingsRouter.post("/:id/takedown", requirePermission("listings.moderate"), async (req, res) => {
   const id = param(req, "id");
   const input = parse(adminTakedownSchema, req.body);
   const l = await prisma.listing.findUnique({ where: { id } });
@@ -152,15 +157,15 @@ adminListingsRouter.post("/:id/takedown", async (req, res) => {
     if (claimed.count === 0) throw conflict("The listing changed while you were reviewing it. Reload and try again.");
     await tx.listingReport.updateMany({
       where: { listingId: id, status: "OPEN" },
-      data: { status: "ACTIONED", resolvedAt: now, resolvedById: req.auth!.sub },
+      data: { status: "ACTIONED", resolvedAt: now, resolvedById: req.admin!.id },
     });
     await recordAudit(tx, req, { action: "listing.takedown", targetType: "listing", targetId: id, targetLabel: l.title, reason: input.reason, note: input.note });
   });
-  res.json(await loadDetail(id));
+  res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));
 });
 
 /** Undo a takedown. The listing comes back PAUSED so the owner decides when it goes live again. */
-adminListingsRouter.post("/:id/restore", async (req, res) => {
+adminListingsRouter.post("/:id/restore", requirePermission("listings.moderate"), async (req, res) => {
   const id = param(req, "id");
   const { note } = parse(adminNoteSchema, req.body ?? {});
   const l = await prisma.listing.findUnique({ where: { id } });
@@ -174,11 +179,11 @@ adminListingsRouter.post("/:id/restore", async (req, res) => {
     await tx.listing.update({ where: { id }, data: { status: "PAUSED", takenDownAt: null, takedownReason: null } });
     await recordAudit(tx, req, { action: "listing.restore", targetType: "listing", targetId: id, targetLabel: l.title, note });
   });
-  res.json(await loadDetail(id));
+  res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));
 });
 
 /** Close open reports without action (e.g. the listing checks out). */
-adminListingsRouter.post("/:id/reports/dismiss", async (req, res) => {
+adminListingsRouter.post("/:id/reports/dismiss", requirePermission("listings.moderate"), async (req, res) => {
   const id = param(req, "id");
   const { note } = parse(adminNoteSchema, req.body ?? {});
   const l = await prisma.listing.findUnique({ where: { id } });
@@ -186,7 +191,7 @@ adminListingsRouter.post("/:id/reports/dismiss", async (req, res) => {
   await prisma.$transaction(async (tx) => {
     const r = await tx.listingReport.updateMany({
       where: { listingId: id, status: "OPEN" },
-      data: { status: "DISMISSED", resolvedAt: new Date(), resolvedById: req.auth!.sub },
+      data: { status: "DISMISSED", resolvedAt: new Date(), resolvedById: req.admin!.id },
     });
     if (r.count === 0) throw conflict("There are no open reports on this listing");
     await recordAudit(tx, req, {
@@ -197,5 +202,5 @@ adminListingsRouter.post("/:id/reports/dismiss", async (req, res) => {
       note: note ? `${r.count} report(s) dismissed. ${note}` : `${r.count} report(s) dismissed`,
     });
   });
-  res.json(await loadDetail(id));
+  res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));
 });

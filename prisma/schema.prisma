@@ -15,7 +15,6 @@ datasource db {
 enum Role {
   OWNER
   TENANT
-  ADMIN
 }
 
 enum PropertyType {
@@ -99,7 +98,6 @@ model User {
   leasesAsOwner  Lease[]        @relation("LeaseOwner")
   leasesAsTenant Lease[]        @relation("LeaseTenant")
   listingReports ListingReport[] @relation("ReportReporter")
-  adminActions   AdminAuditLog[]
 
   @@map("users")
 }
@@ -330,7 +328,7 @@ model ListingReport {
 model AdminAuditLog {
   id          String   @id @default(cuid())
   adminId     String
-  admin       User     @relation(fields: [adminId], references: [id])
+  admin       Admin    @relation(fields: [adminId], references: [id])
   action      String
   targetType  String
   targetId    String
@@ -344,4 +342,49 @@ model AdminAuditLog {
   @@index([targetType, targetId])
   @@index([adminId, createdAt])
   @@map("admin_audit_log")
+}
+
+/// What an admin may do in the console. Permissions per role live in contracts (ADMIN_ROLE_PERMISSIONS).
+enum AdminRole {
+  SUPER_ADMIN
+  TRUST_SAFETY
+  SUPPORT
+  FINANCE
+}
+
+/// HomeLedger staff. Kept apart from `users` (owners and tenants): own table, own roles, own sessions.
+model Admin {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         AdminRole
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions AdminSession[]
+  actions  AdminAuditLog[]
+
+  @@map("admins")
+}
+
+/// Admin refresh tokens, hashed, rotated on use; reuse of a rotated token revokes the family. Mirrors refresh_tokens.
+model AdminSession {
+  id         String    @id @default(cuid())
+  adminId    String
+  admin      Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  familyId   String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([adminId])
+  @@index([familyId])
+  @@map("admin_sessions")
 }

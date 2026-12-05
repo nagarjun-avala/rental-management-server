@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
-import { HttpError } from "../lib/errors";
 import { Prisma } from "../generated/prisma/client";
+import { HttpError } from "../lib/errors";
 
 export function notFoundHandler(_req: Request, res: Response) {
   res.status(404).json({ error: { code: "NOT_FOUND", message: "Route not found" } });

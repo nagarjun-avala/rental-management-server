@@ -40,7 +40,7 @@ async function loadListing(id: string) {
 async function ownedListing(req: Request, id: string) {
   const me = authUser(req);
   const l = await loadListing(id);
-  if (l.property.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (l.property.ownerId !== me.sub) throw forbidden();
   return l;
 }
 
@@ -75,7 +75,7 @@ listingsRouter.get("/mine", requireAuth, requireRole("OWNER"), async (req, res) 
 listingsRouter.get("/:id", optionalAuth, async (req, res) => {
   const l = await loadListing(param(req, "id"));
   const me = req.auth;
-  const isOwner = !!me && (l.property.ownerId === me.sub || me.role === "ADMIN");
+  const isOwner = !!me && l.property.ownerId === me.sub;
   // Non-owners can see live listings, plus LET/SOLD ones so old links show "no longer available".
   if (!isOwner && !["ACTIVE", "LET", "SOLD"].includes(l.status)) throw notFound("Listing");
   res.json(await listingDTO(l, isOwner));
@@ -86,7 +86,7 @@ listingsRouter.post("/", requireAuth, requireRole("OWNER"), async (req, res) => 
   const input = parse(listingInputSchema, req.body);
   const property = await prisma.property.findFirst({ where: { id: input.propertyId, deletedAt: null } });
   if (!property) throw notFound("Property");
-  if (property.ownerId !== me.sub && me.role !== "ADMIN") throw forbidden();
+  if (property.ownerId !== me.sub) throw forbidden();
   if (input.kind === "SALE" && property.type === "PG_ROOM") throw badRequest("PG rooms cannot be listed for sale");
 
   const data =

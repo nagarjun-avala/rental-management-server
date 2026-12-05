@@ -11,6 +11,7 @@ import {
   DISABLE_REASONS,
   REPORT_REASONS,
   TAKEDOWN_REASONS,
+  ADMIN_ROLES,
   TENANT_PREFERENCES,
 } from "./enums";
 
@@ -217,7 +218,7 @@ const note = z.string().trim().max(1000).optional();
 
 export const adminUsersQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
-  role: z.enum(["OWNER", "TENANT", "ADMIN"]).optional(),
+  role: z.enum(["OWNER", "TENANT"]).optional(),
   status: z.enum(["active", "disabled"]).optional(),
   page,
   pageSize,
@@ -256,3 +257,19 @@ export const adminAuditQuerySchema = z.object({
   pageSize,
 });
 export type AdminAuditQuery = z.infer<typeof adminAuditQuerySchema>;
+
+// ---------- Admin accounts ----------
+export const adminLoginSchema = loginSchema;
+
+export const adminCreateSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().toLowerCase().email(),
+  role: z.enum(ADMIN_ROLES),
+  password: z.string().min(12, "At least 12 characters").max(128),
+});
+export type AdminCreateInput = z.infer<typeof adminCreateSchema>;
+
+export const adminUpdateSchema = z
+  .object({ role: z.enum(ADMIN_ROLES).optional(), isActive: z.boolean().optional(), note })
+  .refine((v) => v.role !== undefined || v.isActive !== undefined, "Change the role or the status");
+export type AdminUpdateInput = z.infer<typeof adminUpdateSchema>;

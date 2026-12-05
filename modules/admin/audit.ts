@@ -1,4 +1,4 @@
-import type { AdminAuditLog, Prisma, User } from "../../generated/prisma/client";
+import type { Admin, AdminAuditLog, Prisma } from "../../generated/prisma/client";
 import type { Request } from "express";
 import type { AdminAction, AuditEntryDTO } from "../../contracts";
 import { prisma } from "../../lib/prisma";
@@ -7,7 +7,7 @@ type Tx = Prisma.TransactionClient | typeof prisma;
 
 export interface AuditInput {
   action: AdminAction;
-  targetType: "user" | "listing";
+  targetType: "user" | "listing" | "admin";
   targetId: string;
   targetLabel: string;
   reason?: string | null;
@@ -18,7 +18,7 @@ export interface AuditInput {
 export function recordAudit(tx: Tx, req: Request, input: AuditInput) {
   return tx.adminAuditLog.create({
     data: {
-      adminId: req.auth!.sub,
+      adminId: req.admin!.id,
       action: input.action,
       targetType: input.targetType,
       targetId: input.targetId,
@@ -32,7 +32,7 @@ export function recordAudit(tx: Tx, req: Request, input: AuditInput) {
 
 export const auditInclude = { admin: { select: { id: true, name: true } } } as const;
 
-export function auditDTO(a: AdminAuditLog & { admin: Pick<User, "id" | "name"> }): AuditEntryDTO {
+export function auditDTO(a: AdminAuditLog & { admin: Pick<Admin, "id" | "name"> }): AuditEntryDTO {
   return {
     id: a.id,
     action: a.action,

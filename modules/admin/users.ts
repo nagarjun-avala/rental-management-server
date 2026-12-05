@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client";
 import {
+  adminCan,
   adminNoteSchema,
   adminSetActiveSchema,
   adminUsersQuerySchema,
@@ -8,10 +9,11 @@ import {
   type AdminUserListDTO,
   type AdminUserRowDTO,
 } from "../../contracts";
-import { conflict, forbidden, notFound } from "../../lib/errors";
+import { conflict, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { auditDTO, auditInclude, recordAudit } from "./audit";
+import { requirePermission } from "./guard";
 
 export const adminUsersRouter = Router();
 
@@ -121,12 +123,10 @@ adminUsersRouter.get("/:id", async (req, res) => {
         tenant: { select: { id: true, name: true } },
       },
     }),
-    prisma.adminAuditLog.findMany({
-      where: { targetType: "user", targetId: id },
-      orderBy: { createdAt: "desc" },
-      take: 20,
-      include: auditInclude,
-    }),
+    // Admin history is audit data: only roles that can read the audit log see it.
+    adminCan(req.admin!.role, "audit.read")
+      ? prisma.adminAuditLog.findMany({ where: { targetType: "user", targetId: id }, orderBy: { createdAt: "desc" }, take: 20, include: auditInclude })
+      : Promise.resolve([]),
   ]);
 
   const body: AdminUserDetailDTO = {
@@ -169,13 +169,11 @@ adminUsersRouter.get("/:id", async (req, res) => {
 });
 
 /** Disable or re-enable an account. Disabling revokes every refresh token so all devices sign out. */
-adminUsersRouter.post("/:id/active", async (req, res) => {
+adminUsersRouter.post("/:id/active", requirePermission("users.disable"), async (req, res) => {
   const id = param(req, "id");
   const input = parse(adminSetActiveSchema, req.body);
   const target = await prisma.user.findUnique({ where: { id } });
   if (!target) throw notFound("User");
-  if (target.id === req.auth!.sub) throw forbidden("You cannot change your own account here");
-  if (target.role === "ADMIN") throw forbidden("Admin accounts are managed by the platform team, not from the console");
   if (target.isActive === input.isActive) throw conflict(input.isActive ? "This account is already active" : "This account is already disabled");
 
   await prisma.$transaction(async (tx) => {
@@ -199,12 +197,11 @@ adminUsersRouter.post("/:id/active", async (req, res) => {
 });
 
 /** Sign a user out everywhere (e.g. lost phone) without disabling the account. */
-adminUsersRouter.post("/:id/sessions/revoke", async (req, res) => {
+adminUsersRouter.post("/:id/sessions/revoke", requirePermission("users.sessions"), async (req, res) => {
   const id = param(req, "id");
   const { note } = parse(adminNoteSchema, req.body ?? {});
   const target = await prisma.user.findUnique({ where: { id } });
   if (!target) throw notFound("User");
-  if (target.role === "ADMIN" && target.id !== req.auth!.sub) throw forbidden("Admin accounts are managed by the platform team");
   const revoked = await prisma.$transaction(async (tx) => {
     const r = await tx.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
     await recordAudit(tx, req, {

@@ -7,7 +7,7 @@ export const api = () => request(app);
 
 export async function resetDb() {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "admin_audit_log", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+    `TRUNCATE "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
   );
 }
 
@@ -68,13 +68,14 @@ export async function createRentListing(token: string, propertyId: string, over:
   return res.body;
 }
 
-/** Admins are never self-registered: create one directly, then sign in through the admin app. */
-export async function makeAdmin(email = `admin${++n}@example.com`) {
+/** Admins live in their own table and sign in through /admin/auth. */
+export async function makeAdmin(role: "SUPER_ADMIN" | "TRUST_SAFETY" | "SUPPORT" | "FINANCE" = "SUPER_ADMIN", email = `admin${++n}@example.com`) {
   const bcrypt = (await import("bcryptjs")).default;
-  const user = await prisma.user.create({
-    data: { name: `Admin ${n}`, email, role: "ADMIN", passwordHash: await bcrypt.hash("password123", 4) },
+  const admin = await prisma.admin.create({
+    data: { name: `Admin ${n}`, email, role, passwordHash: await bcrypt.hash("password123", 4) },
   });
-  const res = await api().post("/auth/login").set("x-homeledger-app", "admin").send({ email, password: "password123" });
+  const res = await api().post("/admin/auth/login").set("x-homeledger-app", "admin").send({ email, password: "password123" });
   if (res.status !== 200) throw new Error(`admin login failed: ${res.status} ${JSON.stringify(res.body)}`);
-  return { token: res.body.accessToken as string, user };
+  const cookie = ([] as string[]).concat(res.headers["set-cookie"] ?? [])[0];
+  return { token: res.body.accessToken as string, admin, cookie };
 }

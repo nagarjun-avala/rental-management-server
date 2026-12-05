@@ -9,6 +9,8 @@ import type {
   TenantPreference,
   ReportReason,
   ReportStatus,
+  AdminRole,
+  AdminPermission,
 } from "./enums";
 
 // Response shapes returned by the API (dates are ISO strings over the wire).
@@ -148,10 +150,26 @@ export interface ApiErrorBody {
 
 // ---------- Admin ----------
 
+export interface AdminDTO {
+  id: string;
+  name: string;
+  email: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  isActive: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminAuthResponse {
+  accessToken: string;
+  admin: AdminDTO;
+}
+
 export interface AuditEntryDTO {
   id: string;
   action: string;
-  targetType: "user" | "listing" | string;
+  targetType: "user" | "listing" | "admin" | string;
   targetId: string;
   targetLabel: string;
   reason: string | null;
@@ -162,7 +180,8 @@ export interface AuditEntryDTO {
 }
 
 export interface AdminStatsDTO {
-  users: { total: number; owners: number; tenants: number; admins: number; disabled: number; newLast30Days: number };
+  users: { total: number; owners: number; tenants: number; disabled: number; newLast30Days: number };
+  admins: { active: number };
   listings: { live: number; newLast30Days: number; reported: number; takenDown: number };
   leases: { active: number; notice: number; pending: number; newLast30Days: number };
   /** One entry per day, oldest first, last 30 days. */

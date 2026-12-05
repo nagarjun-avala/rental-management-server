@@ -6,40 +6,123 @@ const ADMIN = { "x-homeledger-app": "admin" };
 
 beforeEach(resetDb);
 
-describe("admin auth", () => {
-  it("only admins can sign in to the admin app, and admins only there", async () => {
+describe("admin auth (separate admins table)", () => {
+  it("admins sign in only through /admin/auth, users only through /auth", async () => {
     const owner = await signup("OWNER");
-    const asOwner = await api().post("/auth/login").set(ADMIN).send({ email: owner.email, password: "password123" });
-    expect(asOwner.status).toBe(401); // don't reveal that the account exists
+    const asOwner = await api().post("/admin/auth/login").set(ADMIN).send({ email: owner.email, password: "password123" });
+    expect(asOwner.status).toBe(401);
 
-    const admin = await makeAdmin("ops@example.com");
-    expect(admin.token).toBeTruthy();
+    const { admin, token } = await makeAdmin("SUPER_ADMIN", "ops@example.com");
+    expect(token).toBeTruthy();
     const inOwnerApp = await api().post("/auth/login").set("x-homeledger-app", "owner").send({ email: "ops@example.com", password: "password123" });
-    expect(inOwnerApp.status).toBe(403);
+    expect(inOwnerApp.status).toBe(401); // no such user: admins aren't in the users table
+    const me = await api().get("/admin/auth/me").auth(token, { type: "bearer" });
+    expect(me.body.admin).toMatchObject({ id: admin.id, role: "SUPER_ADMIN" });
+    expect(me.body.admin.permissions).toContain("admins.manage");
   });
 
-  it("refuses sign-up through the admin app", async () => {
+  it("the user sign-in routes don't accept the admin app header", async () => {
     const r = await api().post("/auth/register").set(ADMIN).send({ name: "Sneaky", email: "s@x.com", password: "password123", role: "OWNER" });
-    expect(r.status).toBe(403);
+    expect(r.status).toBe(400);
   });
 
-  it("blocks owner and tenant tokens from admin routes", async () => {
+  it("keeps admin and user tokens apart", async () => {
     const t = await signup("TENANT");
-    const r = await api().get("/admin/users").auth(t.token, { type: "bearer" });
-    expect(r.status).toBe(403);
-    const anon = await api().get("/admin/stats");
-    expect(anon.status).toBe(401);
+    expect((await api().get("/admin/users").auth(t.token, { type: "bearer" })).status).toBe(401);
+    expect((await api().get("/admin/stats")).status).toBe(401);
+    const { token } = await makeAdmin();
+    expect((await api().get("/auth/me").auth(token, { type: "bearer" })).status).toBe(401);
+    expect((await api().get("/properties").auth(token, { type: "bearer" })).status).toBe(401);
   });
 
-  it("uses its own refresh cookie", async () => {
-    await prisma.user.create({
-      data: { name: "Ops", email: "ops2@example.com", role: "ADMIN", passwordHash: await (await import("bcryptjs")).default.hash("password123", 4) },
-    });
-    const r = await api().post("/auth/login").set(ADMIN).send({ email: "ops2@example.com", password: "password123" });
-    const cookie = ([] as string[]).concat(r.headers["set-cookie"] ?? [])[0];
+  it("uses its own session table and cookie, rotates on refresh, and logs out", async () => {
+    const { cookie } = await makeAdmin();
     expect(cookie).toMatch(/^hl_rt_admin=/);
-    const refreshed = await api().post("/auth/refresh").set(ADMIN).set("Cookie", cookie);
+    expect(cookie).toMatch(/SameSite=Strict/i);
+    const refreshed = await api().post("/admin/auth/refresh").set(ADMIN).set("Cookie", cookie);
     expect(refreshed.status).toBe(200);
+    const next = ([] as string[]).concat(refreshed.headers["set-cookie"] ?? [])[0]!;
+    // Replaying the old token fails; inside the two-tab grace window it doesn't kill the new session.
+    expect((await api().post("/admin/auth/refresh").set(ADMIN).set("Cookie", cookie)).status).toBe(401);
+    await api().post("/admin/auth/logout").set(ADMIN).set("Cookie", next);
+    expect((await api().post("/admin/auth/refresh").set(ADMIN).set("Cookie", next)).status).toBe(401);
+  });
+
+  it("a disabled admin is locked out at once, even with a live access token", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const other = await makeAdmin("SUPPORT");
+    expect((await api().get("/admin/stats").auth(other.token, { type: "bearer" })).status).toBe(200);
+    const r = await api().patch(`/admin/team/${other.admin.id}`).auth(boss.token, { type: "bearer" }).send({ isActive: false });
+    expect(r.status).toBe(200);
+    expect((await api().get("/admin/stats").auth(other.token, { type: "bearer" })).status).toBe(401);
+    expect((await api().post("/admin/auth/login").set(ADMIN).send({ email: other.admin.email, password: "password123" })).status).toBe(401);
+  });
+});
+
+describe("admin roles", () => {
+  it("support can look users up and sign them out, but not disable or moderate", async () => {
+    const support = await makeAdmin("SUPPORT");
+    const t = await signup("TENANT");
+    const o = await signup("OWNER");
+    const p = await createProperty(o.token);
+    const l = await createRentListing(o.token, p.id);
+    const auth = { type: "bearer" as const };
+    expect((await api().get("/admin/users").auth(support.token, auth)).status).toBe(200);
+    expect((await api().post(`/admin/users/${t.user.id}/sessions/revoke`).auth(support.token, auth).send({})).status).toBe(200);
+    expect((await api().post(`/admin/users/${t.user.id}/active`).auth(support.token, auth).send({ isActive: false, reason: "OTHER" })).status).toBe(403);
+    expect((await api().post(`/admin/listings/${l.id}/takedown`).auth(support.token, auth).send({ reason: "OTHER" })).status).toBe(403);
+    expect((await api().get("/admin/audit").auth(support.token, auth)).status).toBe(403);
+    expect((await api().get("/admin/team").auth(support.token, auth)).status).toBe(403);
+    // The overview still loads, but without audit entries (the sign-out above was audited).
+    const stats = await api().get("/admin/stats").auth(support.token, auth);
+    expect(stats.status).toBe(200);
+    expect(stats.body.recentActivity).toEqual([]);
+  });
+
+  it("finance is read-only", async () => {
+    const fin = await makeAdmin("FINANCE");
+    const t = await signup("TENANT");
+    expect((await api().get("/admin/audit").auth(fin.token, { type: "bearer" })).status).toBe(200);
+    expect((await api().post(`/admin/users/${t.user.id}/sessions/revoke`).auth(fin.token, { type: "bearer" }).send({})).status).toBe(403);
+  });
+
+  it("role changes apply to the next request", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const ts = await makeAdmin("TRUST_SAFETY");
+    expect((await api().get("/admin/audit").auth(ts.token, { type: "bearer" })).status).toBe(200);
+    await api().patch(`/admin/team/${ts.admin.id}`).auth(boss.token, { type: "bearer" }).send({ role: "SUPPORT", note: "Moved teams" });
+    expect((await api().get("/admin/audit").auth(ts.token, { type: "bearer" })).status).toBe(403);
+  });
+});
+
+describe("admin team", () => {
+  it("super admins add admins and change roles; every change is audited", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const auth = { type: "bearer" as const };
+    const weak = await api().post("/admin/team").auth(boss.token, auth).send({ name: "New", email: "new@x.com", role: "SUPPORT", password: "short" });
+    expect(weak.status).toBe(400);
+    const c = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
+    expect(c.status).toBe(201);
+    expect(c.body).toMatchObject({ role: "SUPPORT", permissions: ["users.read", "users.sessions", "listings.read"] });
+    const dup = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
+    expect(dup.status).toBe(409);
+    const login = await api().post("/admin/auth/login").set(ADMIN).send({ email: "neha@x.com", password: "a-long-password-1" });
+    expect(login.status).toBe(200);
+    await api().patch(`/admin/team/${c.body.id}`).auth(boss.token, auth).send({ role: "TRUST_SAFETY" });
+    const audit = await api().get(`/admin/audit?targetId=${c.body.id}`).auth(boss.token, auth);
+    expect(audit.body.items.map((a: { action: string }) => a.action)).toEqual(["admin.role.change", "admin.create"]);
+    expect(audit.body.items[0].reason).toBe("SUPPORT → TRUST_SAFETY");
+  });
+
+  it("can't change yourself, and always keeps one active super admin", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const auth = { type: "bearer" as const };
+    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(boss.token, auth).send({ role: "SUPPORT" })).status).toBe(403);
+    // A second super admin can't demote the first if that would leave none... here two exist, so demoting one is fine,
+    const two = await makeAdmin("SUPER_ADMIN");
+    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(two.token, auth).send({ role: "SUPPORT" })).status).toBe(200);
+    // ...and the database refuses to remove the last one even if the app check is bypassed.
+    await expect(prisma.admin.update({ where: { id: two.admin.id }, data: { isActive: false } })).rejects.toThrow(/super admin/);
   });
 });
 
@@ -85,13 +168,12 @@ describe("admin users", () => {
     expect(enable.body.isActive).toBe(true);
   });
 
-  it("cannot disable an admin or yourself", async () => {
+  it("admins aren't users, so they never show up in the users list", async () => {
     const a = await makeAdmin();
-    const b = await makeAdmin();
-    const self = await api().post(`/admin/users/${a.user.id}/active`).auth(a.token, { type: "bearer" }).send({ isActive: false, reason: "OTHER" });
-    expect(self.status).toBe(403);
-    const other = await api().post(`/admin/users/${b.user.id}/active`).auth(a.token, { type: "bearer" }).send({ isActive: false, reason: "OTHER" });
-    expect(other.status).toBe(403);
+    await signup("TENANT");
+    const all = await api().get("/admin/users").auth(a.token, { type: "bearer" });
+    expect(all.body.total).toBe(1);
+    expect((await api().get(`/admin/users/${a.admin.id}`).auth(a.token, { type: "bearer" })).status).toBe(404);
   });
 
   it("shows a user's properties, leases and sessions, and can revoke sessions", async () => {
@@ -184,7 +266,8 @@ describe("admin stats and audit", () => {
     await createRentListing(o.token, p.id);
     const s = await api().get("/admin/stats").auth(admin.token, { type: "bearer" });
     expect(s.status).toBe(200);
-    expect(s.body.users).toMatchObject({ owners: 1, tenants: 1, admins: 1 });
+    expect(s.body.users).toMatchObject({ owners: 1, tenants: 1 });
+    expect(s.body.admins).toEqual({ active: 1 });
     expect(s.body.listings.live).toBe(1);
     expect(s.body.signups).toHaveLength(31);
     expect(s.body.signups.at(-1)).toMatchObject({ owners: 1, tenants: 1 });
