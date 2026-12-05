@@ -1,7 +1,4 @@
-import type {
-  Property,
-  PropertyPhoto,
-} from "../../generated/prisma/client";
+import type { Property, PropertyPhoto } from "../../generated/prisma/client";
 import { storage } from "../../lib/storage";
 import type { PhotoDTO, PropertyDTO, PublicPropertyDTO } from "../../contracts";
 

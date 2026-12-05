@@ -7,6 +7,8 @@ import type {
   PropertyType,
   Role,
   TenantPreference,
+  ReportReason,
+  ReportStatus,
 } from "./enums";
 
 // Response shapes returned by the API (dates are ISO strings over the wire).
@@ -78,6 +80,8 @@ export interface ListingDTO {
   createdAt: string;
   property: PublicPropertyDTO & Partial<Pick<PropertyDTO, "addressLine1" | "addressLine2" | "ownerId">>;
   owner: { id: string; name: string };
+  /** Owner/admin view only: set when HomeLedger took the listing down. */
+  takedown?: { at: string; reason: string } | null;
 }
 
 export interface Paginated<T> {
@@ -140,4 +144,115 @@ export interface SavedSearchDTO {
 
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown };
+}
+
+// ---------- Admin ----------
+
+export interface AuditEntryDTO {
+  id: string;
+  action: string;
+  targetType: "user" | "listing" | string;
+  targetId: string;
+  targetLabel: string;
+  reason: string | null;
+  note: string | null;
+  ip: string | null;
+  createdAt: string;
+  admin: { id: string; name: string };
+}
+
+export interface AdminStatsDTO {
+  users: { total: number; owners: number; tenants: number; admins: number; disabled: number; newLast30Days: number };
+  listings: { live: number; newLast30Days: number; reported: number; takenDown: number };
+  leases: { active: number; notice: number; pending: number; newLast30Days: number };
+  /** One entry per day, oldest first, last 30 days. */
+  signups: { date: string; owners: number; tenants: number }[];
+  liveListingsByCity: { city: string; count: number }[];
+  recentActivity: AuditEntryDTO[];
+}
+
+export interface AdminUserRowDTO {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  role: Role;
+  isActive: boolean;
+  disabledReason: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+  propertyCount: number;
+  activeLeaseCount: number;
+}
+
+export interface AdminUserListDTO extends Paginated<AdminUserRowDTO> {
+  counts: { all: number; owners: number; tenants: number; disabled: number };
+}
+
+export interface AdminUserDetailDTO extends AdminUserRowDTO {
+  disabledAt: string | null;
+  sessions: { activeCount: number; devices: { app: string; userAgent: string | null; lastUsedAt: string }[] };
+  enquiryCount: number;
+  reportsFiled: number;
+  properties: {
+    id: string;
+    title: string;
+    locality: string;
+    city: string;
+    listing: { id: string; status: ListingStatus; kind: ListingKind; pricePaise: number; openReports: number } | null;
+    tenant: { id: string; name: string } | null;
+  }[];
+  leases: {
+    id: string;
+    status: LeaseStatus;
+    role: "OWNER" | "TENANT";
+    propertyTitle: string;
+    counterparty: { id: string; name: string };
+    rentPaise: number;
+    startDate: string;
+    endDate: string;
+  }[];
+  history: AuditEntryDTO[];
+}
+
+export interface ListingReportDTO {
+  id: string;
+  reason: ReportReason;
+  details: string;
+  status: ReportStatus;
+  createdAt: string;
+  reporter: { id: string; name: string; role: Role };
+}
+
+export interface AdminListingRowDTO {
+  id: string;
+  title: string;
+  kind: ListingKind;
+  status: ListingStatus;
+  pricePaise: number;
+  locality: string;
+  city: string;
+  coverUrl: string | null;
+  owner: { id: string; name: string; email: string };
+  openReports: number;
+  latestReportReason: ReportReason | null;
+  takedown: { at: string; reason: string } | null;
+  createdAt: string;
+}
+
+export interface AdminListingListDTO extends Paginated<AdminListingRowDTO> {
+  counts: { all: number; reported: number; live: number; takenDown: number };
+  cities: string[];
+}
+
+export interface AdminListingDetailDTO {
+  listing: ListingDTO;
+  owner: { id: string; name: string; email: string; isActive: boolean };
+  enquiryCount: number;
+  reports: ListingReportDTO[];
+  history: AuditEntryDTO[];
+}
+
+export interface AdminAuditListDTO extends Paginated<AuditEntryDTO> {
+  admins: { id: string; name: string }[];
 }

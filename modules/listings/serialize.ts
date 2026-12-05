@@ -1,9 +1,4 @@
-import type {
-  Listing,
-  Property,
-  PropertyPhoto,
-  User,
-} from "../../generated/prisma/client";
+import type { Listing, Property, PropertyPhoto, User } from "../../generated/prisma/client";
 import type { ListingDTO } from "../../contracts";
 import { publicPropertyDTO } from "../properties/serialize";
 
@@ -41,5 +36,8 @@ export async function listingDTO(l: ListingWithRefs, includePrivate = false): Pr
     createdAt: l.createdAt.toISOString(),
     property,
     owner: { id: l.property.owner.id, name: l.property.owner.name },
+    ...(includePrivate
+      ? { takedown: l.takenDownAt ? { at: l.takenDownAt.toISOString(), reason: l.takedownReason ?? "OTHER" } : null }
+      : {}),
   };
 }

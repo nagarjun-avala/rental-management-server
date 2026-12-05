@@ -63,7 +63,73 @@ export const LABELS: Record<string, string> = {
 };
 export const label = (v: string) => LABELS[v] ?? v;
 
+// ---------- Listing reports and admin moderation ----------
+export const REPORT_REASONS = [
+  "MISLEADING_PHOTOS",
+  "WRONG_PRICE",
+  "FAKE_LISTING",
+  "OFF_PLATFORM_PAYMENT",
+  "DISCRIMINATORY",
+  "DUPLICATE",
+  "OTHER",
+] as const;
+export type ReportReason = (typeof REPORT_REASONS)[number];
+
+export const REPORT_STATUSES = ["OPEN", "DISMISSED", "ACTIONED"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+/** Why an admin disabled an account. Stored on the user and in the audit log. */
+export const DISABLE_REASONS = ["FRAUD", "FAKE_ENQUIRIES", "ABUSE", "DUPLICATE_ACCOUNT", "USER_REQUEST", "OTHER"] as const;
+export type DisableReason = (typeof DISABLE_REASONS)[number];
+
+/** Why an admin took a listing down. Shown to the owner. */
+export const TAKEDOWN_REASONS = [
+  "MISLEADING_PHOTOS",
+  "WRONG_PRICE",
+  "FAKE_LISTING",
+  "OFF_PLATFORM_PAYMENT",
+  "DISCRIMINATORY",
+  "DUPLICATE",
+  "OTHER",
+] as const;
+export type TakedownReason = (typeof TAKEDOWN_REASONS)[number];
+
+export const ADMIN_ACTIONS = [
+  "user.disable",
+  "user.enable",
+  "user.sessions.revoke",
+  "listing.takedown",
+  "listing.restore",
+  "listing.reports.dismiss",
+] as const;
+export type AdminAction = (typeof ADMIN_ACTIONS)[number];
+
+export const MODERATION_LABELS: Record<string, string> = {
+  MISLEADING_PHOTOS: "Misleading photos",
+  WRONG_PRICE: "Wrong or changing price",
+  FAKE_LISTING: "Fake or unavailable listing",
+  OFF_PLATFORM_PAYMENT: "Asks for money off the platform",
+  DISCRIMINATORY: "Discriminatory rules",
+  DUPLICATE: "Duplicate",
+  OTHER: "Other",
+  OPEN: "Open",
+  DISMISSED: "Dismissed",
+  ACTIONED: "Actioned",
+  FRAUD: "Fraud or fake documents",
+  FAKE_ENQUIRIES: "Fake or spam enquiries",
+  ABUSE: "Abusive behaviour",
+  DUPLICATE_ACCOUNT: "Duplicate account",
+  USER_REQUEST: "User asked to close the account",
+  "user.disable": "Disabled account",
+  "user.enable": "Re-enabled account",
+  "user.sessions.revoke": "Signed out all sessions",
+  "listing.takedown": "Took down listing",
+  "listing.restore": "Restored listing",
+  "listing.reports.dismiss": "Dismissed reports",
+};
+export const moderationLabel = (v: string) => MODERATION_LABELS[v] ?? v;
+
 /** Each frontend identifies itself so the server can scope logins and refresh cookies per app. */
-export const APPS = ["owner", "tenant"] as const;
+export const APPS = ["owner", "tenant", "admin"] as const;
 export type AppName = (typeof APPS)[number];
 export const APP_HEADER = "x-homeledger-app";

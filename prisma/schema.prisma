@@ -85,6 +85,9 @@ model User {
   passwordHash String
   role         Role
   isActive     Boolean   @default(true)
+  /// Set when an admin disables the account (see admin_audit_log for who and why).
+  disabledAt     DateTime?
+  disabledReason String?
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -95,6 +98,8 @@ model User {
   savedSearches  SavedSearch[]
   leasesAsOwner  Lease[]        @relation("LeaseOwner")
   leasesAsTenant Lease[]        @relation("LeaseTenant")
+  listingReports ListingReport[] @relation("ReportReporter")
+  adminActions   AdminAuditLog[]
 
   @@map("users")
 }
@@ -193,11 +198,15 @@ model Listing {
   /// Phase 4: optional minimum HomeTrust score for applicants.
   minScore         Int?
   publishedAt      DateTime?
+  /// Set when an admin takes the listing down (status becomes ARCHIVED). The owner sees the reason.
+  takenDownAt      DateTime?
+  takedownReason   String?
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
   enquiries Enquiry[]
   leases    Lease[]
+  reports   ListingReport[]
 
   @@index([kind, status, pricePaise])
   @@index([propertyId])
@@ -280,4 +289,59 @@ model Lease {
   @@index([tenantId, status])
   @@index([propertyId, status])
   @@map("leases")
+}
+
+enum ReportReason {
+  MISLEADING_PHOTOS
+  WRONG_PRICE
+  FAKE_LISTING
+  OFF_PLATFORM_PAYMENT
+  DISCRIMINATORY
+  DUPLICATE
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  DISMISSED
+  ACTIONED
+}
+
+/// A signed-in user flags a listing for admin review. One report per user per listing.
+model ListingReport {
+  id           String       @id @default(cuid())
+  listingId    String
+  listing      Listing      @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  reporterId   String
+  reporter     User         @relation("ReportReporter", fields: [reporterId], references: [id])
+  reason       ReportReason
+  details      String       @default("")
+  status       ReportStatus @default(OPEN)
+  resolvedAt   DateTime?
+  resolvedById String?
+  createdAt    DateTime     @default(now())
+
+  @@unique([listingId, reporterId])
+  @@index([status, listingId])
+  @@map("listing_reports")
+}
+
+/// Append-only record of every admin action. Never updated or deleted by the app.
+model AdminAuditLog {
+  id          String   @id @default(cuid())
+  adminId     String
+  admin       User     @relation(fields: [adminId], references: [id])
+  action      String
+  targetType  String
+  targetId    String
+  targetLabel String
+  reason      String?
+  note        String?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+  @@index([adminId, createdAt])
+  @@map("admin_audit_log")
 }

@@ -1,5 +1,4 @@
-
-import { Enquiry, Listing, User } from "../../generated/prisma/client";
+import type { Enquiry, Listing, User } from "../../generated/prisma/client";
 import type { EnquiryDTO } from "../../contracts";
 
 export const enquiryInclude = {

@@ -1,5 +1,4 @@
 import type { NextFunction, Request, Response } from "express";
-
 import { HttpError } from "../lib/errors";
 import { Prisma } from "../generated/prisma/client";
 

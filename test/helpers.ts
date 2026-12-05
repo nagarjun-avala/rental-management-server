@@ -1,13 +1,13 @@
 import request from "supertest";
-import { createApp } from "../app";
-import { prisma } from "../lib/prisma";
+import { createApp } from "../src/app";
+import { prisma } from "../src/lib/prisma";
 
 export const app = createApp();
 export const api = () => request(app);
 
 export async function resetDb() {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+    `TRUNCATE "admin_audit_log", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
   );
 }
 
@@ -66,4 +66,15 @@ export async function createRentListing(token: string, propertyId: string, over:
     return p.body;
   }
   return res.body;
+}
+
+/** Admins are never self-registered: create one directly, then sign in through the admin app. */
+export async function makeAdmin(email = `admin${++n}@example.com`) {
+  const bcrypt = (await import("bcryptjs")).default;
+  const user = await prisma.user.create({
+    data: { name: `Admin ${n}`, email, role: "ADMIN", passwordHash: await bcrypt.hash("password123", 4) },
+  });
+  const res = await api().post("/auth/login").set("x-homeledger-app", "admin").send({ email, password: "password123" });
+  if (res.status !== 200) throw new Error(`admin login failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return { token: res.body.accessToken as string, user };
 }

@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
+import type { Role } from "../../generated/prisma/client";
 import { forbidden, unauthorized } from "../lib/errors";
 import { verifyAccessToken, type AccessClaims } from "../lib/tokens";
-import { Role } from "../generated/prisma/enums";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -55,4 +55,16 @@ export function requireRole(...roles: Role[]) {
 export function authUser(req: Request): AccessClaims {
   if (!req.auth) throw unauthorized();
   return req.auth;
+}
+
+/**
+ * Admin console routes: the caller must be an ADMIN *and* hold a token issued to the admin app.
+ * An admin token from any other app (there shouldn't be one) is refused, as is an owner/tenant token.
+ */
+export function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  requireAuth(req, res, (err?: unknown) => {
+    if (err) return next(err);
+    if (req.auth?.role !== "ADMIN" || req.auth.app !== "admin") return next(forbidden("Admin console access only"));
+    next();
+  });
 }

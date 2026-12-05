@@ -1,18 +1,19 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
-
+import type { Role, User } from "../../generated/prisma/client";
 import { config } from "../../config";
 import { prisma } from "../../lib/prisma";
 import { conflict, forbidden, unauthorized } from "../../lib/errors";
 import { hashToken, newOpaqueToken, signAccessToken } from "../../lib/tokens";
 import type { AppName, LoginInput, RegisterInput, UserDTO } from "../../contracts";
-import { User, type Role } from "../../generated/prisma/client";
 
-/** Which roles may sign in to which frontend. ADMIN can use either. */
+/** Which roles may sign in to which frontend. Admins use the admin app only. */
 const APP_ROLES: Record<AppName, Role[]> = {
-  owner: ["OWNER", "ADMIN"],
-  tenant: ["TENANT", "ADMIN"],
+  owner: ["OWNER"],
+  tenant: ["TENANT"],
+  admin: ["ADMIN"],
 };
+const APP_FOR_ROLE: Record<Role, string> = { OWNER: "owner", TENANT: "tenant", ADMIN: "admin" };
 /** A rotated token presented again within this window is treated as a benign race (two tabs), not theft. */
 const REUSE_GRACE_MS = 10_000;
 
@@ -37,8 +38,9 @@ async function issueTokens(user: User, app: AppName, familyId: string, userAgent
 }
 
 export async function register(input: RegisterInput, app: AppName, userAgent?: string) {
+  if (app === "admin") throw forbidden("Admin accounts are created by the HomeLedger team");
   if (!APP_ROLES[app].includes(input.role)) {
-    throw forbidden(`Use the ${input.role === "OWNER" ? "owner" : "tenant"} app to create this account`);
+    throw forbidden(`Use the ${APP_FOR_ROLE[input.role]} app to create this account`);
   }
   const existing = await prisma.user.findUnique({ where: { email: input.email } });
   if (existing) throw conflict("An account with this email already exists");
@@ -63,7 +65,8 @@ export async function login(input: LoginInput, app: AppName, userAgent?: string)
   if (!user || !ok) throw unauthorized("Email or password is incorrect");
   if (!user.isActive) throw forbidden("This account is disabled");
   if (!APP_ROLES[app].includes(user.role)) {
-    throw forbidden(`This is a ${user.role.toLowerCase()} account. Sign in from the ${user.role === "OWNER" ? "owner" : "tenant"} app.`);
+    if (app === "admin") throw unauthorized("Email or password is incorrect");
+    throw forbidden(`This is a ${user.role.toLowerCase()} account. Sign in from the ${APP_FOR_ROLE[user.role]} app.`);
   }
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   return issueTokens(user, app, crypto.randomUUID(), userAgent);

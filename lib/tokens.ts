@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
+import type { Role } from "../../generated/prisma/client";
 import { config } from "../config";
 import type { AppName } from "../contracts";
-import { Role } from "../generated/prisma/enums";
 
 export interface AccessClaims {
   sub: string;

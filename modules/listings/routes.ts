@@ -2,6 +2,7 @@ import { Router, type Request } from "express";
 import type { ListingStatus } from "../../generated/prisma/client";
 import {
   enquiryInputSchema,
+  listingReportSchema,
   listingInputSchema,
   listingSearchSchema,
   listingStatusChangeSchema,
@@ -161,6 +162,20 @@ listingsRouter.post("/:id/status", requireAuth, requireRole("OWNER"), async (req
     include: listingInclude,
   });
   res.json(await listingDTO(updated, true));
+});
+
+// ---------- Reports ----------
+/** Any signed-in user except the owner can flag a live listing for admin review, once. */
+listingsRouter.post("/:id/report", requireAuth, async (req, res) => {
+  const me = authUser(req);
+  const l = await loadListing(param(req, "id"));
+  if (l.status !== "ACTIVE") throw notFound("Listing");
+  if (l.property.ownerId === me.sub) throw badRequest("You cannot report your own listing");
+  const input = parse(listingReportSchema, req.body);
+  const existing = await prisma.listingReport.findUnique({ where: { listingId_reporterId: { listingId: l.id, reporterId: me.sub } } });
+  if (existing) throw conflict("You have already reported this listing. Our team is reviewing it.");
+  const r = await prisma.listingReport.create({ data: { listingId: l.id, reporterId: me.sub, reason: input.reason, details: input.details } });
+  res.status(201).json({ id: r.id, status: r.status });
 });
 
 // ---------- Enquiries on a listing ----------
