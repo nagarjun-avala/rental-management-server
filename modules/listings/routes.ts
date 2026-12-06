@@ -48,7 +48,9 @@ async function ownedListing(req: Request, id: string) {
 listingsRouter.get("/", async (req, res) => {
   const f = parse(listingSearchSchema, req.query);
   const { where, orderBy } = buildSearch(f);
-  const [total, rows] = await prisma.$transaction([
+  // Two plain reads; no transaction needed (a transaction holds one connection for
+  // BEGIN/count/findMany/COMMIT and must win a connection within maxWait).
+  const [total, rows] = await Promise.all([
     prisma.listing.count({ where }),
     prisma.listing.findMany({ where, orderBy, include: listingInclude, skip: (f.page - 1) * f.pageSize, take: f.pageSize }),
   ]);
