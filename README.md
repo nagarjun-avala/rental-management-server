@@ -1,0 +1,128 @@
+# HomeLedger server
+
+The REST API behind the tenant, owner and admin apps. Express 5 (TypeScript), PostgreSQL through Prisma 6.19, photos in S3-compatible storage (or local disk in development), rent payments through Razorpay (or a mock gateway in development), and a BullMQ worker on Redis for daily billing. Part of the [HomeLedger repo](../README.md).
+
+## Run it
+
+Needs Node 20+, PostgreSQL 16 and Redis 7 (`docker compose up -d postgres minio redis` from the repo root starts all three). Redis is only needed by the worker.
+
+```bash
+cp .env.example .env          # set DATABASE_URL and JWT_ACCESS_SECRET
+npm install                   # also runs prisma generate
+npx prisma migrate deploy     # apply migrations
+npm run db:seed               # demo users, admins, properties and listings
+npm run dev                   # http://localhost:4000, reloads on change
+npm run worker                # second terminal: daily billing job (needs Redis)
+```
+
+Check it: `curl localhost:4000/health` returns `{"ok":true}`.
+
+Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev`.
+
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `npm run dev` | Start with `tsx watch` and `.env` |
+| `npm run build` | `prisma generate` + compile to `dist/` |
+| `npm start` | Run the compiled server (`dist/server.js`) |
+| `npm run typecheck` | Type-check without emitting |
+| `npm test` | Vitest integration tests against a real Postgres (`homeledger_test`) |
+| `npm run db:migrate` | Create a new migration in development (`prisma migrate dev`) |
+| `npm run db:deploy` | Apply migrations (`prisma migrate deploy`) |
+| `npm run db:seed` | Load demo data |
+| `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
+| `npm run worker:start` | Compiled worker (`dist/worker.js`) |
+| `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
+
+## Environment
+
+All variables are validated at start-up (`src/config.ts`); the server exits with a clear message if one is wrong.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `NODE_ENV` | `development` | `development`, `test` or `production` |
+| `PORT` | `4000` | |
+| `DATABASE_URL` | (required) | e.g. `postgresql://homeledger:homeledger@localhost:5432/homeledger` |
+| `CORS_ORIGINS` | the three local app URLs | Comma separated browser origins |
+| `JWT_ACCESS_SECRET` | (required) | At least 32 characters |
+| `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token life (15 min) |
+| `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token life |
+| `PUBLIC_API_URL` | `http://localhost:4000` | Used for local upload/download links |
+| `STORAGE_DRIVER` | `local` | `local` (development only, refused in production) or `s3` |
+| `LOCAL_UPLOAD_DIR` | `.uploads` | Where the local driver writes |
+| `S3_BUCKET`, `S3_REGION` | `homeledger`, `ap-south-1` | |
+| `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | empty, `false` | Set for MinIO or R2 |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | empty | |
+| `S3_PUBLIC_BASE_URL` | empty | CDN or bucket URL; empty means presigned GET URLs |
+| `PAYMENT_GATEWAY` | `mock` | `mock` (development only, refused in production) or `razorpay` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | empty | Test or live keys from the Razorpay Dashboard. Required with `razorpay` |
+| `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
+| `INVOICE_LEAD_DAYS` | `7` | Rent invoices are issued this many days before they're due |
+| `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
+| `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker only) |
+| `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+
+## API at a glance
+
+Every request from a frontend carries `X-HomeLedger-App: tenant | owner | admin`. It decides which kind of account may sign in and which refresh cookie is used, and it forces a CORS preflight, which protects the cookie routes from CSRF.
+
+| Prefix | What |
+|---|---|
+| `/auth` | Register, login, refresh, logout, `me` for owners and tenants. Short-lived JWT access token plus a rotating, hashed refresh token in an httpOnly cookie; reuse of an old refresh token revokes the session family. |
+| `/properties` | Owner's properties; photo upload URLs, confirm, reorder, delete |
+| `/listings` | Public search and listing pages; owner's own listings (`/mine`), create, edit, status changes; tenant enquiries and reports on a listing |
+| `/enquiries` | Tenant's sent enquiries, owner's received enquiries, status updates |
+| `/saved-searches` | Tenant's saved searches |
+| `/leases` | Draft, edit, send, withdraw, cancel (owner); accept, decline (tenant); notice and end |
+| `/invoices` | Phase 2. Tenant's and owner's invoices (filters: open, overdue, paid, void), owner summary, online checkout (tenant), record a payment made outside the app (tenant reports, owner records), void (owner) |
+| `/payments` | Phase 2. Verify a Razorpay Checkout signature (tenant), mock checkout (mock gateway only), confirm or reject a tenant-reported payment (owner) |
+| `/payout-account` | Phase 2. Owner's bank account for online rent (Razorpay Route linked account) |
+| `/leases/:id/statement` | Phase 2. Line-by-line what the tenant owes on a lease, with running balance |
+| `/webhooks/razorpay` | Phase 2. Signed Razorpay webhooks: `payment.captured`, `payment.failed`, `transfer.processed`, `transfer.failed`. Raw body, deduplicated by event id |
+| `/admin` | Admin console API: its own auth (`/admin/auth/*`, cookie `hl_rt_admin`), stats, users, listings and reports (takedown, restore, dismiss), admin team, audit log, and (stage 2) payments, ledger, payout accounts, refunds, billing runs. Every action is checked against the admin's role. |
+| `/uploads` | Local storage driver only: stands in for presigned S3 URLs |
+| `/health` | Liveness check |
+
+All money is integer **paise**. Sale prices use BigInt.
+
+## Structure
+
+```
+prisma/
+  schema.prisma        models: User, RefreshToken, Property, PropertyPhoto, Listing, Enquiry, SavedSearch,
+                       Lease, ListingReport, Admin, AdminSession, AdminAuditLog,
+                       RentInvoice, Payment, PayoutAccount, LedgerTransaction, LedgerEntry, GatewayEvent
+  migrations/          SQL migrations, including partial unique indexes, append-only/last-super-admin triggers,
+                       and the ledger's append-only and must-balance triggers
+  seed.ts              demo data
+src/
+  server.ts            starts the HTTP server
+  worker.ts            BullMQ worker: daily billing
+  app.ts               Express app: helmet, CORS, JSON, cookies, routers, error handler
+  config.ts            environment validation
+  contracts/           Zod schemas, enums, DTO types, money helpers (source of truth for the frontends)
+  lib/                 prisma client, tokens, storage drivers, serialisation, HTTP errors
+  middleware/          auth (requireRole) and error handling
+  jobs/                BullMQ queue and Redis connection
+  modules/             one folder per area: auth, properties, listings, enquiries, saved-searches, leases, admin, uploads,
+                       billing (schedule, service, gateway drivers, routes, webhooks)
+test/                  Vitest tests (auth, listings, leases, admin, rent schedule, billing and payments)
+```
+
+## Contracts
+
+`src/contracts/` is shared with the frontends. After changing it, run `../scripts/sync-contracts.sh` from the repo root to copy it into `tenant/`, `owner/` and `admin/`.
+
+## Tests
+
+```bash
+createdb homeledger_test      # once
+npm test
+```
+
+Tests run `prisma migrate deploy` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis.
+
+## Payments (Phase 2)
+
+How the money works, the ledger accounts and the Razorpay setup are in [docs/phase2.md](../docs/phase2.md).

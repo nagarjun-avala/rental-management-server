@@ -1,13 +1,13 @@
 import request from "supertest";
-import { createApp } from "../src/app";
-import { prisma } from "../src/lib/prisma";
+import { createApp } from "../app";
+import { prisma } from "../lib/prisma";
 
 export const app = createApp();
 export const api = () => request(app);
 
 export async function resetDb() {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+    `TRUNCATE "gateway_events", "ledger_entries", "ledger_transactions", "payments", "rent_invoices", "payout_accounts", "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
   );
 }
 

@@ -18,6 +18,21 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().optional().transform((v) => v || undefined),
   S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   S3_PUBLIC_BASE_URL: z.string().optional().transform((v) => v || undefined),
+  // Phase 2: payments and billing
+  PAYMENT_GATEWAY: z.enum(["mock", "razorpay"]).default("mock"),
+  RAZORPAY_KEY_ID: z.string().optional().transform((v) => v || undefined),
+  RAZORPAY_KEY_SECRET: z.string().optional().transform((v) => v || undefined),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),
+  RAZORPAY_API_URL: z.string().url().default("https://api.razorpay.com/v1"),
+  /** Signs mock checkouts and mock webhooks. Development and tests only. */
+  MOCK_GATEWAY_SECRET: z.string().default("mock-gateway-secret-not-for-production"),
+  /** Rent invoices are issued this many days before the due date. */
+  INVOICE_LEAD_DAYS: z.coerce.number().int().min(0).max(28).default(7),
+  /** An unfinished online checkout is abandoned after this many minutes. */
+  CHECKOUT_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
+  REDIS_URL: z.string().default("redis://localhost:6379"),
+  /** When the daily billing job runs, in Asia/Kolkata time (cron syntax). */
+  BILLING_CRON: z.string().default("30 0 * * *"),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -27,6 +42,15 @@ if (!parsed.success) {
 }
 if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "local") {
   console.error("STORAGE_DRIVER=local is for development only. Use s3 in production.");
+  process.exit(1);
+}
+
+if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_GATEWAY === "mock") {
+  console.error("PAYMENT_GATEWAY=mock is for development only. Use razorpay in production.");
+  process.exit(1);
+}
+if (parsed.data.PAYMENT_GATEWAY === "razorpay" && (!parsed.data.RAZORPAY_KEY_ID || !parsed.data.RAZORPAY_KEY_SECRET || !parsed.data.RAZORPAY_WEBHOOK_SECRET)) {
+  console.error("PAYMENT_GATEWAY=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.");
   process.exit(1);
 }
 

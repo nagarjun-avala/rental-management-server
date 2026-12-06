@@ -105,6 +105,11 @@ export const ADMIN_ACTIONS = [
   "admin.role.change",
   "admin.disable",
   "admin.enable",
+  "payment.refund",
+  "invoice.void",
+  "billing.run",
+  "payout.activate",
+  "payout.suspend",
 ] as const;
 export type AdminAction = (typeof ADMIN_ACTIONS)[number];
 
@@ -127,6 +132,11 @@ export const MODERATION_LABELS: Record<string, string> = {
   "user.disable": "Disabled account",
   "user.enable": "Re-enabled account",
   "user.sessions.revoke": "Signed out all sessions",
+  "payment.refund": "Refunded payment",
+  "invoice.void": "Voided invoice",
+  "billing.run": "Ran billing",
+  "payout.activate": "Linked owner payout account",
+  "payout.suspend": "Suspended owner payouts",
   "listing.takedown": "Took down listing",
   "listing.restore": "Restored listing",
   "listing.reports.dismiss": "Dismissed reports",
@@ -160,6 +170,8 @@ export const ADMIN_PERMISSIONS = [
   "listings.moderate",
   "audit.read",
   "admins.manage",
+  "payments.read",
+  "payments.manage",
 ] as const;
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
@@ -167,13 +179,13 @@ export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   SUPER_ADMIN: ADMIN_PERMISSIONS,
   TRUST_SAFETY: ["users.read", "users.disable", "users.sessions", "listings.read", "listings.moderate", "audit.read"],
-  SUPPORT: ["users.read", "users.sessions", "listings.read"],
-  FINANCE: ["users.read", "listings.read", "audit.read"],
+  SUPPORT: ["users.read", "users.sessions", "listings.read", "payments.read"],
+  FINANCE: ["users.read", "listings.read", "audit.read", "payments.read", "payments.manage"],
 };
 export const ADMIN_ROLE_SUMMARY: Record<AdminRole, string> = {
   SUPER_ADMIN: "Everything, including adding admins and changing roles",
   TRUST_SAFETY: "Disable accounts, moderate listings, read the audit log",
-  SUPPORT: "Look up users and listings, sign users out of their devices",
-  FINANCE: "Read-only today; payments and ledger from Phase 2",
+  SUPPORT: "Look up users, listings and payments, sign users out of their devices",
+  FINANCE: "Payments and ledger: refunds, voiding invoices, running billing; read the audit log",
 };
 export const adminCan = (role: AdminRole, p: AdminPermission) => ADMIN_ROLE_PERMISSIONS[role].includes(p);

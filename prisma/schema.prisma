@@ -98,6 +98,8 @@ model User {
   leasesAsOwner  Lease[]        @relation("LeaseOwner")
   leasesAsTenant Lease[]        @relation("LeaseTenant")
   listingReports ListingReport[] @relation("ReportReporter")
+  payments       Payment[]       @relation("PaymentPayer")
+  payoutAccount  PayoutAccount?
 
   @@map("users")
 }
@@ -283,6 +285,10 @@ model Lease {
   createdAt          DateTime    @default(now())
   updatedAt          DateTime    @updatedAt
 
+  invoices           RentInvoice[]
+  payments           Payment[]
+  ledgerTransactions LedgerTransaction[]
+
   @@index([ownerId, status])
   @@index([tenantId, status])
   @@index([propertyId, status])
@@ -387,4 +393,239 @@ model AdminSession {
   @@index([adminId])
   @@index([familyId])
   @@map("admin_sessions")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: invoices, payments, ledger
+// ---------------------------------------------------------------------------
+
+enum InvoiceKind {
+  RENT
+  DEPOSIT
+}
+
+/// OVERDUE is not stored: an ISSUED or PARTLY_PAID invoice past its due date is overdue.
+enum InvoiceStatus {
+  ISSUED
+  PARTLY_PAID
+  PAID
+  VOID
+}
+
+/// One invoice per lease per calendar month (RENT), plus one DEPOSIT invoice when the lease starts.
+/// Amounts are frozen when issued; only paidPaise, lateFeePaise and status change afterwards.
+model RentInvoice {
+  id               String        @id @default(cuid())
+  /// Human number, shown as INV-000123.
+  seq              Int           @unique @default(autoincrement())
+  leaseId          String
+  lease            Lease         @relation(fields: [leaseId], references: [id])
+  kind             InvoiceKind   @default(RENT)
+  periodStart      DateTime      @db.Date
+  periodEnd        DateTime      @db.Date
+  dueDate          DateTime      @db.Date
+  rentPaise        Int           @default(0)
+  maintenancePaise Int           @default(0)
+  depositPaise     Int           @default(0)
+  /// Phase 3: approved tenant repair credit applied to this invoice.
+  creditPaise      Int           @default(0)
+  lateFeePaise     Int           @default(0)
+  /// rent + maintenance + deposit + lateFee - credit. Kept in step by the billing service.
+  totalPaise       Int
+  paidPaise        Int           @default(0)
+  status           InvoiceStatus @default(ISSUED)
+  /// Days in the period that were billed, and days in that month (proration for the first and last month).
+  billedDays       Int
+  monthDays        Int
+  issuedAt         DateTime      @default(now())
+  paidAt           DateTime?
+  voidedAt         DateTime?
+  voidReason       String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  payments           Payment[]
+  ledgerTransactions LedgerTransaction[]
+
+  @@unique([leaseId, kind, periodStart])
+  @@index([status, dueDate])
+  @@index([leaseId, periodStart])
+  @@map("rent_invoices")
+}
+
+/// ONLINE goes through the payment gateway. OFFLINE is cash, UPI or a bank transfer straight to the owner, recorded in the app.
+enum PaymentChannel {
+  ONLINE
+  OFFLINE
+}
+
+enum PaymentMethod {
+  UPI
+  CARD
+  NETBANKING
+  WALLET
+  BANK_TRANSFER
+  CASH
+  CHEQUE
+  OTHER
+}
+
+/// Online: CREATED -> CAPTURED | FAILED; CAPTURED -> REFUNDED.
+/// Offline: tenant reports PENDING_CONFIRMATION -> owner CONFIRMED | REJECTED; an owner's own record is CONFIRMED at once.
+enum PaymentStatus {
+  CREATED
+  CAPTURED
+  FAILED
+  REFUNDED
+  PENDING_CONFIRMATION
+  CONFIRMED
+  REJECTED
+}
+
+model Payment {
+  id               String         @id @default(cuid())
+  invoiceId        String
+  invoice          RentInvoice    @relation(fields: [invoiceId], references: [id])
+  leaseId          String
+  lease            Lease          @relation(fields: [leaseId], references: [id])
+  payerId          String
+  payer            User           @relation("PaymentPayer", fields: [payerId], references: [id])
+  channel          PaymentChannel
+  method           PaymentMethod?
+  status           PaymentStatus
+  amountPaise      Int
+  /// Gateway fee and tax on it, from the gateway (online only).
+  feePaise         Int            @default(0)
+  /// RAZORPAY or MOCK (online only).
+  gateway          String?
+  gatewayOrderId   String?        @unique
+  gatewayPaymentId String?        @unique
+  /// UPI ref / UTR / cheque number for offline payments.
+  reference        String?
+  /// Who entered an offline payment (the tenant or the owner).
+  recordedById     String?
+  paidAt           DateTime?
+  confirmedAt      DateTime?
+  failureReason    String?
+  rejectReason     String?
+  refundedAt       DateTime?
+  refundReason     String?
+  gatewayRefundId  String?        @unique
+  /// Razorpay Route: the transfer of this payment to the owner's linked account.
+  transferId       String?        @unique
+  /// Linked account the money was routed to (copied at checkout).
+  transferAccount  String?
+  transferStatus   TransferStatus?
+  settledAt        DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  ledgerTransactions LedgerTransaction[]
+
+  @@index([invoiceId])
+  @@index([leaseId, createdAt])
+  @@index([status, createdAt])
+  @@map("payments")
+}
+
+enum TransferStatus {
+  PENDING
+  PROCESSED
+  FAILED
+  REVERSED
+}
+
+enum PayoutAccountStatus {
+  /// Owner sent bank details; HomeLedger finance is creating the Razorpay linked account.
+  PENDING
+  /// Linked account works: tenants can pay this owner online.
+  ACTIVE
+  SUSPENDED
+}
+
+/// Where an owner's online rent is settled: a Razorpay Route linked account. One per owner.
+/// Only the last 4 digits of the bank account are stored; the full number goes to Razorpay.
+model PayoutAccount {
+  id               String              @id @default(cuid())
+  userId           String              @unique
+  user             User                @relation(fields: [userId], references: [id])
+  status           PayoutAccountStatus @default(PENDING)
+  beneficiaryName  String
+  bankAccountLast4 String
+  ifsc             String
+  /// Razorpay linked account id (acc_...), set once onboarding is done.
+  linkedAccountId  String?             @unique
+  activatedAt      DateTime?
+  suspendedReason  String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@map("payout_accounts")
+}
+
+/// Double-entry accounts. Debits are positive, credits negative; every transaction sums to zero (DB trigger).
+///  TENANT_RECEIVABLE  what tenants owe (asset)
+///  OWNER_RENT         rent and late fees billed for owners (income, held for the owner)
+///  DEPOSIT_HELD       security deposits billed (liability to the tenant)
+///  OWNER_RECEIVED     money that reached the owner: paid to them directly, or settled to them
+///  GATEWAY_CLEARING   captured online, not yet settled to the owner
+///  GATEWAY_FEES       gateway fees
+enum LedgerAccount {
+  TENANT_RECEIVABLE
+  OWNER_RENT
+  DEPOSIT_HELD
+  OWNER_RECEIVED
+  GATEWAY_CLEARING
+  GATEWAY_FEES
+}
+
+/// Append-only (DB trigger). Corrections are new reversing transactions.
+model LedgerTransaction {
+  id         String       @id @default(cuid())
+  /// Makes posting idempotent, e.g. "invoice:<id>:issue", "payment:<id>:capture".
+  idemKey    String       @unique
+  kind       String
+  leaseId    String
+  lease      Lease        @relation(fields: [leaseId], references: [id])
+  invoiceId  String?
+  invoice    RentInvoice? @relation(fields: [invoiceId], references: [id])
+  paymentId  String?
+  payment    Payment?     @relation(fields: [paymentId], references: [id])
+  memo       String
+  occurredAt DateTime
+  createdAt  DateTime     @default(now())
+
+  entries LedgerEntry[]
+
+  @@index([leaseId, occurredAt])
+  @@index([occurredAt])
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id            String            @id @default(cuid())
+  transactionId String
+  transaction   LedgerTransaction @relation(fields: [transactionId], references: [id])
+  leaseId       String
+  account       LedgerAccount
+  amountPaise   Int
+  createdAt     DateTime          @default(now())
+
+  @@index([leaseId, account])
+  @@index([account])
+  @@map("ledger_entries")
+}
+
+/// Raw gateway webhooks, kept for audit and to skip duplicates (the gateway retries).
+model GatewayEvent {
+  id          String    @id
+  gateway     String
+  type        String
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  error       String?
+
+  @@index([receivedAt])
+  @@map("gateway_events")
 }

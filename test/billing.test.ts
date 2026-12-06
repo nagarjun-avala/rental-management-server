@@ -1,0 +1,296 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
+import { prisma } from "../lib/prisma";
+import { accrueLateFees, runBilling } from "../modules/billing/service";
+import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
+
+const day = (offset: number) => {
+  const t = new Date(Date.now() + 330 * 60_000 + offset * 86_400_000);
+  return t.toISOString().slice(0, 10);
+};
+const MOCK_SECRET = "mock-gateway-secret-not-for-production";
+
+async function activeLease(over: Record<string, unknown> = {}) {
+  const owner = await signup("OWNER");
+  const tenant = await signup("TENANT");
+  const property = await createProperty(owner.token);
+  const listing = await createRentListing(owner.token, property.id);
+  const created = await api()
+    .post("/leases")
+    .auth(owner.token, { type: "bearer" })
+    .send({
+      listingId: listing.id,
+      tenantEmail: tenant.email,
+      startDate: day(-40),
+      endDate: day(300),
+      rentPaise: 30_000_00,
+      depositPaise: 60_000_00,
+      maintenancePaise: 0,
+      rentDueDay: 5,
+      lateFeeGraceDays: 3,
+      lateFeePerDayPaise: 100_00,
+      ...over,
+    });
+  if (created.status !== 201) throw new Error(JSON.stringify(created.body));
+  await api().post(`/leases/${created.body.id}/send`).auth(owner.token, { type: "bearer" });
+  const acc = await api().post(`/leases/${created.body.id}/accept`).auth(tenant.token, { type: "bearer" });
+  if (acc.status !== 200) throw new Error(JSON.stringify(acc.body));
+  return { owner, tenant, lease: acc.body };
+}
+
+const linkPayout = (token: string) =>
+  api().put("/payout-account").auth(token, { type: "bearer" }).send({ beneficiaryName: "Meera Iyer", accountNumber: "123456789012", confirmAccountNumber: "123456789012", ifsc: "hdfc0001234" });
+
+async function ledgerBalanced() {
+  const all = await prisma.ledgerEntry.aggregate({ _sum: { amountPaise: true } });
+  expect(all._sum.amountPaise ?? 0).toBe(0);
+}
+
+describe("billing and payments", () => {
+  beforeEach(resetDb);
+
+  it("issues the deposit and rent already due when the tenant accepts, and posts them to the ledger", async () => {
+    const { tenant, owner, lease } = await activeLease();
+    const list = await api().get("/invoices").auth(tenant.token, { type: "bearer" });
+    expect(list.status).toBe(200);
+    const kinds = list.body.items.map((i: { kind: string }) => i.kind);
+    expect(kinds).toContain("DEPOSIT");
+    expect(kinds.filter((k: string) => k === "RENT").length).toBeGreaterThanOrEqual(2);
+    expect(list.body.items[0].number).toMatch(/^INV-\d{6}$/);
+    // Owner sees the same invoices; a stranger sees none
+    expect((await api().get("/invoices").auth(owner.token, { type: "bearer" })).body.total).toBe(list.body.total);
+    const stranger = await signup("TENANT");
+    expect((await api().get("/invoices").auth(stranger.token, { type: "bearer" })).body.total).toBe(0);
+    expect((await api().get(`/invoices/${list.body.items[0].id}`).auth(stranger.token, { type: "bearer" })).status).toBe(404);
+
+    const st = await api().get(`/leases/${lease.id}/statement`).auth(tenant.token, { type: "bearer" });
+    const owed = list.body.items.reduce((s: number, i: { totalPaise: number }) => s + i.totalPaise, 0);
+    expect(st.body.balancePaise).toBe(owed);
+    await ledgerBalanced();
+
+    // Running billing again issues nothing new
+    const again = await runBilling();
+    expect(again.invoicesCreated).toBe(0);
+  });
+
+  it("refuses online checkout until the owner has a payout account, then pays through the mock Route gateway", async () => {
+    const { tenant, owner } = await activeLease();
+    const inv = (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items.find((i: { kind: string }) => i.kind === "RENT");
+    expect(inv.onlinePayable).toBe(false);
+    expect((await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" })).status).toBe(409);
+
+    const pa = await linkPayout(owner.token);
+    expect(pa.status).toBe(200);
+    expect(pa.body.account).toMatchObject({ status: "ACTIVE", bankAccountLast4: "9012", ifsc: "HDFC0001234" });
+    expect(JSON.stringify(pa.body)).not.toContain("123456789012");
+
+    const co = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    expect(co.status).toBe(201);
+    expect(co.body).toMatchObject({ gateway: "MOCK", amountPaise: inv.outstandingPaise, currency: "INR" });
+    // Same checkout comes back while it's open
+    const co2 = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    expect(co2.body.paymentId).toBe(co.body.paymentId);
+    // Owner can't start a checkout
+    expect((await api().post(`/invoices/${inv.id}/checkout`).auth(owner.token, { type: "bearer" })).status).toBe(403);
+
+    // A forged signature is refused
+    const bad = await api().post(`/payments/${co.body.paymentId}/verify`).auth(tenant.token, { type: "bearer" })
+      .send({ razorpay_order_id: co.body.orderId, razorpay_payment_id: "pay_fake", razorpay_signature: "deadbeef" });
+    expect(bad.status).toBe(400);
+
+    const paid = await api().post(`/payments/${co.body.paymentId}/mock-complete`).auth(tenant.token, { type: "bearer" }).send({ outcome: "success", method: "UPI" });
+    expect(paid.status).toBe(200);
+    expect(paid.body.status).toBe("PAID");
+    expect(paid.body.payments[0]).toMatchObject({ status: "CAPTURED", channel: "ONLINE", method: "UPI", transferStatus: "PROCESSED" });
+    expect(paid.body.payments[0].feePaise).toBeGreaterThan(0);
+
+    // Ledger: money went tenant -> gateway -> owner, fee booked
+    const acc = await prisma.ledgerEntry.groupBy({ by: ["account"], _sum: { amountPaise: true } });
+    const bal = (a: string) => acc.find((x) => x.account === a)?._sum.amountPaise ?? 0;
+    expect(bal("OWNER_RECEIVED")).toBe(inv.outstandingPaise);
+    expect(bal("GATEWAY_FEES")).toBe(paid.body.payments[0].feePaise);
+    expect(bal("GATEWAY_CLEARING")).toBe(-paid.body.payments[0].feePaise);
+    await ledgerBalanced();
+
+    // Paying again is refused
+    expect((await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" })).status).toBe(409);
+  });
+
+  it("records a failed checkout and lets the tenant try again", async () => {
+    const { tenant, owner } = await activeLease();
+    await linkPayout(owner.token);
+    const inv = (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items[0];
+    const co = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    const failed = await api().post(`/payments/${co.body.paymentId}/mock-complete`).auth(tenant.token, { type: "bearer" }).send({ outcome: "failure" });
+    expect(failed.body.status).toBe("ISSUED");
+    expect(failed.body.payments[0].status).toBe("FAILED");
+    const co2 = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    expect(co2.body.paymentId).not.toBe(co.body.paymentId);
+  });
+
+  it("handles signed webhooks once, and rejects bad signatures", async () => {
+    const { tenant, owner } = await activeLease();
+    await linkPayout(owner.token);
+    const inv = (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items[0];
+    const co = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    const body = JSON.stringify({
+      event: "payment.captured",
+      payload: { payment: { entity: { id: "pay_hook123", order_id: co.body.orderId, amount: co.body.amountPaise, method: "card", fee: 500 } } },
+    });
+    const sig = createHmac("sha256", MOCK_SECRET).update(body).digest("hex");
+    const send = (s: string) => api().post("/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", s).set("x-razorpay-event-id", "evt_1").send(body);
+    expect((await send("nope")).status).toBe(400);
+    expect((await send(sig)).body).toEqual({ ok: true });
+    expect((await send(sig)).body).toEqual({ ok: true, duplicate: true });
+    const after = (await api().get(`/invoices/${inv.id}`).auth(tenant.token, { type: "bearer" })).body;
+    expect(after.status).toBe("PAID");
+    expect(after.payments[0]).toMatchObject({ status: "CAPTURED", method: "CARD", gatewayPaymentId: "pay_hook123", transferStatus: "PENDING" });
+
+    // transfer.processed settles it to the owner
+    const t = JSON.stringify({ event: "transfer.processed", payload: { transfer: { entity: { id: "trf_1", source: "pay_hook123", recipient: "acc_x", amount: co.body.amountPaise } } } });
+    const r = await api().post("/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", createHmac("sha256", MOCK_SECRET).update(t).digest("hex")).set("x-razorpay-event-id", "evt_2").send(t);
+    expect(r.status).toBe(200);
+    const settled = (await api().get(`/invoices/${inv.id}`).auth(owner.token, { type: "bearer" })).body;
+    expect(settled.payments[0].transferStatus).toBe("PROCESSED");
+    await ledgerBalanced();
+  });
+
+  it("tenant reports a payment made to the owner; owner confirms or rejects; owner can record one directly", async () => {
+    const { tenant, owner } = await activeLease();
+    const open = (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items;
+    const rent = open.find((i: { kind: string }) => i.kind === "RENT");
+
+    // Too much, or a future date, is refused
+    expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: rent.totalPaise + 1, method: "UPI", paidOn: day(0) })).status).toBe(400);
+    expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 100_00, method: "UPI", paidOn: day(2) })).status).toBe(400);
+
+    const rep = await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 10_000_00, method: "UPI", reference: "UPI123", paidOn: day(0) });
+    expect(rep.status).toBe(201);
+    expect(rep.body.payment).toMatchObject({ status: "PENDING_CONFIRMATION", recordedBy: "TENANT" });
+    expect(rep.body.invoice).toMatchObject({ paidPaise: 0, pendingPaise: 10_000_00 });
+    // Tenant can't confirm their own report
+    expect((await api().post(`/payments/${rep.body.payment.id}/confirm`).auth(tenant.token, { type: "bearer" })).status).toBe(403);
+    const conf = await api().post(`/payments/${rep.body.payment.id}/confirm`).auth(owner.token, { type: "bearer" });
+    expect(conf.body).toMatchObject({ status: "PARTLY_PAID", paidPaise: 10_000_00 });
+
+    const rep2 = await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 5_000_00, method: "CASH", paidOn: day(0) });
+    const rej = await api().post(`/payments/${rep2.body.payment.id}/reject`).auth(owner.token, { type: "bearer" }).send({ reason: "Didn't receive this" });
+    expect(rej.body.paidPaise).toBe(10_000_00);
+    expect(rej.body.payments.find((p: { id: string }) => p.id === rep2.body.payment.id).status).toBe("REJECTED");
+
+    const rest = rent.totalPaise - 10_000_00;
+    const own = await api().post(`/invoices/${rent.id}/offline`).auth(owner.token, { type: "bearer" }).send({ amountPaise: rest, method: "BANK_TRANSFER", paidOn: day(0) });
+    expect(own.body.payment).toMatchObject({ status: "CONFIRMED", recordedBy: "OWNER" });
+    expect(own.body.invoice.status).toBe("PAID");
+    await ledgerBalanced();
+  });
+
+  it("accrues late fees after the grace period, once per day", async () => {
+    const { tenant } = await activeLease();
+    const overdue = (await api().get("/invoices?filter=OVERDUE").auth(tenant.token, { type: "bearer" })).body.items;
+    expect(overdue.length).toBeGreaterThan(0);
+    const before = overdue.find((i: { kind: string }) => i.kind === "RENT");
+    expect(before.displayStatus).toBe("OVERDUE");
+    await accrueLateFees();
+    await accrueLateFees();
+    const after = (await api().get(`/invoices/${before.id}`).auth(tenant.token, { type: "bearer" })).body;
+    const expected = Math.max(0, before.daysLate - 3) * 100_00;
+    expect(after.lateFeePaise).toBe(expected);
+    expect(after.totalPaise).toBe(before.totalPaise + expected);
+    await ledgerBalanced();
+  });
+
+  it("owner voids an unpaid invoice and the statement follows", async () => {
+    const { tenant, owner, lease } = await activeLease({ startDate: day(-10), endDate: day(400), noticePeriodDays: 0 });
+    const open = (await api().get("/invoices?filter=OPEN").auth(owner.token, { type: "bearer" })).body.items;
+    const dep = open.find((i: { kind: string }) => i.kind === "DEPOSIT");
+    expect((await api().post(`/invoices/${dep.id}/void`).auth(tenant.token, { type: "bearer" }).send({ reason: "no" })).status).toBe(403);
+    const v = await api().post(`/invoices/${dep.id}/void`).auth(owner.token, { type: "bearer" }).send({ reason: "Deposit paid before the app" });
+    expect(v.body).toMatchObject({ status: "VOID", outstandingPaise: 0 });
+    await ledgerBalanced();
+    const st = await api().get(`/leases/${lease.id}/statement`).auth(tenant.token, { type: "bearer" });
+    const stillOpen = (await api().get("/invoices?filter=OPEN").auth(owner.token, { type: "bearer" })).body.items;
+    expect(st.body.balancePaise).toBe(stillOpen.reduce((s: number, i: { outstandingPaise: number }) => s + i.outstandingPaise, 0));
+  });
+
+  it("summarises collection for the owner", async () => {
+    const { owner, tenant } = await activeLease();
+    const s = await api().get("/invoices/summary").auth(owner.token, { type: "bearer" });
+    expect(s.status).toBe(200);
+    expect(s.body.collection).toHaveLength(6);
+    expect((await api().get("/invoices/summary").auth(tenant.token, { type: "bearer" })).status).toBe(403);
+  });
+
+  it("admin: finance sees payments and refunds; support can read but not refund; trust and safety can't see payments", async () => {
+    const { tenant, owner } = await activeLease();
+    await linkPayout(owner.token);
+    const inv = (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items[0];
+    const co = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
+    await api().post(`/payments/${co.body.paymentId}/mock-complete`).auth(tenant.token, { type: "bearer" }).send({});
+
+    const fin = await makeAdmin("FINANCE");
+    const sup = await makeAdmin("SUPPORT");
+    const ts = await makeAdmin("TRUST_SAFETY");
+    const list = await api().get("/admin/payments").auth(fin.token, { type: "bearer" });
+    expect(list.status).toBe(200);
+    expect(list.body.items[0]).toMatchObject({ status: "CAPTURED", payer: { id: tenant.user.id } });
+    expect((await api().get(`/admin/payments?q=${list.body.items[0].invoiceNumber}`).auth(sup.token, { type: "bearer" })).body.total).toBe(1);
+    expect((await api().get("/admin/payments").auth(ts.token, { type: "bearer" })).status).toBe(403);
+
+    const stats = await api().get("/admin/payments/stats").auth(fin.token, { type: "bearer" });
+    expect(stats.body.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
+    expect(stats.body.collectedPaise).toBe(co.body.amountPaise);
+
+    const pid = list.body.items[0].id;
+    expect((await api().post(`/admin/payments/${pid}/refund`).auth(sup.token, { type: "bearer" }).send({ reason: "Duplicate" })).status).toBe(403);
+    const rf = await api().post(`/admin/payments/${pid}/refund`).auth(fin.token, { type: "bearer" }).send({ reason: "Paid twice by mistake" });
+    expect(rf.status).toBe(200);
+    expect(rf.body).toMatchObject({ status: "REFUNDED", transferStatus: "REVERSED" });
+    const after = (await api().get(`/invoices/${inv.id}`).auth(tenant.token, { type: "bearer" })).body;
+    expect(after.status).toBe("ISSUED");
+    expect(after.paidPaise).toBe(0);
+    const stats2 = await api().get("/admin/payments/stats").auth(fin.token, { type: "bearer" });
+    expect(stats2.body.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
+    await ledgerBalanced();
+
+    const audit = await api().get("/admin/audit?action=payment.refund").auth(fin.token, { type: "bearer" });
+    expect(audit.body.items).toHaveLength(1);
+
+    const run = await api().post("/admin/payments/billing/run").auth(fin.token, { type: "bearer" });
+    expect(run.status).toBe(200);
+    const ledger = await api().get("/admin/payments/ledger?account=GATEWAY_FEES").auth(fin.token, { type: "bearer" });
+    expect(ledger.body.items.length).toBe(1);
+    const overview = await api().get("/admin/stats").auth(fin.token, { type: "bearer" });
+    expect(overview.body.rent).toBeTruthy();
+  });
+
+  it("admin links a pending payout account (razorpay flow) and can suspend it", async () => {
+    const owner = await signup("OWNER");
+    await linkPayout(owner.token);
+    // The mock activates at once; put it back to pending to exercise the finance flow.
+    await prisma.payoutAccount.updateMany({ data: { status: "PENDING", linkedAccountId: null } });
+    const fin = await makeAdmin("FINANCE");
+    const pending = await api().get("/admin/payments/payout-accounts?status=PENDING").auth(fin.token, { type: "bearer" });
+    expect(pending.body.items).toHaveLength(1);
+    const id = pending.body.items[0].id;
+    expect((await api().post(`/admin/payments/payout-accounts/${id}`).auth(fin.token, { type: "bearer" }).send({ action: "activate", linkedAccountId: "bad" })).status).toBe(400);
+    const act = await api().post(`/admin/payments/payout-accounts/${id}`).auth(fin.token, { type: "bearer" }).send({ action: "activate", linkedAccountId: "acc_ABCdef123456" });
+    expect(act.body).toMatchObject({ status: "ACTIVE", linkedAccountId: "acc_ABCdef123456" });
+    const sus = await api().post(`/admin/payments/payout-accounts/${id}`).auth(fin.token, { type: "bearer" }).send({ action: "suspend", reason: "Bank details under review" });
+    expect(sus.body.status).toBe("SUSPENDED");
+    expect((await linkPayout(owner.token)).status).toBe(409);
+  });
+
+  it("the ledger refuses edits and unbalanced transactions at the database", async () => {
+    await activeLease();
+    const e = await prisma.ledgerEntry.findFirstOrThrow();
+    await expect(prisma.ledgerEntry.update({ where: { id: e.id }, data: { amountPaise: 1 } })).rejects.toThrow();
+    await expect(prisma.ledgerEntry.delete({ where: { id: e.id } })).rejects.toThrow();
+    const tx = await prisma.ledgerTransaction.findFirstOrThrow();
+    await expect(
+      prisma.ledgerTransaction.create({
+        data: { idemKey: "x", kind: "TEST", leaseId: tx.leaseId, memo: "bad", occurredAt: new Date(), entries: { create: [{ account: "TENANT_RECEIVABLE", amountPaise: 5, leaseId: tx.leaseId }, { account: "OWNER_RENT", amountPaise: -4, leaseId: tx.leaseId }] } },
+      }),
+    ).rejects.toThrow(/does not balance/);
+  });
+});

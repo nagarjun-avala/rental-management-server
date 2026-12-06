@@ -6,6 +6,9 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
+import { billLease, voidInvoicesAfter } from "../billing/service";
+import { istToday } from "../../lib/dates";
+import type { LeaseStatementDTO } from "../../contracts";
 
 export const leasesRouter = Router();
 leasesRouter.use(requireAuth);
@@ -194,8 +197,9 @@ leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
   if (!isOwner) throw forbidden();
   expect(l, "ACTIVE", "NOTICE");
   const out = await transition(l, ["ACTIVE", "NOTICE"], { status: "ENDED", endedAt: new Date() });
-  // The tenancy is over: retire the LET listing so the owner can relist.
+  // The tenancy is over: retire the LET listing so the owner can relist, and cancel unpaid rent for later months.
   await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
+  await voidInvoicesAfter(l.id, istToday(), "Lease ended");
   res.json(out);
 });
 
@@ -209,6 +213,8 @@ leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
     prisma.listing.update({ where: { id: l.listingId }, data: { status: "LET" } }),
     prisma.enquiry.updateMany({ where: { listingId: l.listingId, status: { in: ["NEW", "RESPONDED", "SHORTLISTED"] } }, data: { status: "CLOSED" } }),
   ]);
+  // Phase 2: issue the deposit invoice and any rent already due.
+  await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: l.id } }));
   res.json(out);
 });
 
@@ -231,13 +237,41 @@ leasesRouter.post("/:id/notice", async (req, res) => {
     throw badRequest(`Move-out must be at least ${l.noticePeriodDays} days from today (${earliest.toISOString().slice(0, 10)} or later)`);
   }
   if (moveOutDate > l.endDate) throw badRequest("Move-out cannot be after the lease end date");
-  res.json(
-    await transition(l, ["ACTIVE"], {
-      status: "NOTICE",
-      noticeGivenAt: new Date(),
-      noticeGivenById: me.sub,
-      noticeReason: reason,
-      moveOutDate,
-    }),
-  );
+  const out = await transition(l, ["ACTIVE"], {
+    status: "NOTICE",
+    noticeGivenAt: new Date(),
+    noticeGivenById: me.sub,
+    noticeReason: reason,
+    moveOutDate,
+  });
+  await voidInvoicesAfter(l.id, moveOutDate, "Tenancy ends before this month");
+  res.json(out);
+});
+
+// ---------- Phase 2: statement ----------
+/** What the tenant owes on this lease, line by line (the tenant-receivable side of the ledger). */
+leasesRouter.get("/:id/statement", async (req, res) => {
+  const { l, isTenant, isOwner } = await loadForParty(req);
+  if (isTenant && !isOwner && l.status === "DRAFT") throw notFound("Lease");
+  const entries = await prisma.ledgerEntry.findMany({
+    where: { leaseId: l.id, account: "TENANT_RECEIVABLE" },
+    include: { transaction: true },
+    orderBy: [{ transaction: { occurredAt: "asc" } }, { createdAt: "asc" }],
+  });
+  let balance = 0;
+  const lines = entries.map((e) => {
+    balance += e.amountPaise;
+    return {
+      id: e.id,
+      date: e.transaction.occurredAt.toISOString(),
+      kind: e.transaction.kind,
+      memo: e.transaction.memo,
+      invoiceId: e.transaction.invoiceId,
+      paymentId: e.transaction.paymentId,
+      amountPaise: e.amountPaise,
+      balancePaise: balance,
+    };
+  });
+  const out: LeaseStatementDTO = { leaseId: l.id, balancePaise: balance, lines: lines.reverse() };
+  res.json(out);
 });

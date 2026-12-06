@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { prisma } from "../src/lib/prisma";
+import { prisma } from "../lib/prisma";
 import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
 
 const ADMIN = { "x-homeledger-app": "admin" };
@@ -103,7 +103,7 @@ describe("admin team", () => {
     expect(weak.status).toBe(400);
     const c = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
     expect(c.status).toBe(201);
-    expect(c.body).toMatchObject({ role: "SUPPORT", permissions: ["users.read", "users.sessions", "listings.read"] });
+    expect(c.body).toMatchObject({ role: "SUPPORT", permissions: ["users.read", "users.sessions", "listings.read", "payments.read"] });
     const dup = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
     expect(dup.status).toBe(409);
     const login = await api().post("/admin/auth/login").set(ADMIN).send({ email: "neha@x.com", password: "a-long-password-1" });

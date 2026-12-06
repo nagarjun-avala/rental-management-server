@@ -188,6 +188,8 @@ export interface AdminStatsDTO {
   signups: { date: string; owners: number; tenants: number }[];
   liveListingsByCity: { city: string; count: number }[];
   recentActivity: AuditEntryDTO[];
+  /** Phase 2: rent paid this calendar month (online + confirmed offline), India time. */
+  rent: { month: string; collectedPaise: number; payments: number; overdueInvoices: number };
 }
 
 export interface AdminUserRowDTO {

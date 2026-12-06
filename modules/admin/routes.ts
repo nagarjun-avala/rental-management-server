@@ -9,6 +9,8 @@ import { requireAdmin, requirePermission } from "./guard";
 import { adminListingsRouter } from "./listings";
 import { adminTeamRouter } from "./team";
 import { adminUsersRouter } from "./users";
+import { adminPaymentsRouter } from "./payments";
+import { istToday, monthStart, ym } from "../../lib/dates";
 
 /**
  * Admin console API. Admins are a separate table with their own roles (contracts: ADMIN_ROLE_PERMISSIONS).
@@ -21,6 +23,7 @@ adminRouter.use(requireAdmin);
 adminRouter.use("/users", requirePermission("users.read"), adminUsersRouter);
 adminRouter.use("/listings", requirePermission("listings.read"), adminListingsRouter);
 adminRouter.use("/team", requirePermission("admins.manage"), adminTeamRouter);
+adminRouter.use("/payments", requirePermission("payments.read"), adminPaymentsRouter);
 
 const DAY = 86_400_000;
 
@@ -53,6 +56,12 @@ adminRouter.get("/stats", async (req, res) => {
       canAudit ? prisma.adminAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: auditInclude }) : Promise.resolve([]),
     ]);
 
+  const today = istToday();
+  const thisMonth = monthStart(today);
+  const [rentAgg, overdueInvoices] = await Promise.all([
+    prisma.payment.aggregate({ where: { status: { in: ["CAPTURED", "CONFIRMED"] }, paidAt: { gte: new Date(thisMonth.getTime() - 330 * 60_000) } }, _sum: { amountPaise: true }, _count: { _all: true } }),
+    prisma.rentInvoice.count({ where: { status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: today } } }),
+  ]);
   const role = (r: string) => roleCounts.find((c) => c.role === r)?._count._all ?? 0;
   const lease = (s: string) => leaseCounts.find((c) => c.status === s)?._count._all ?? 0;
 
@@ -77,6 +86,7 @@ adminRouter.get("/stats", async (req, res) => {
     signups,
     liveListingsByCity: cityRows.map((r) => ({ city: r.city, count: Number(r.n) })),
     recentActivity: recent.map(auditDTO),
+    rent: { month: ym(thisMonth), collectedPaise: rentAgg._sum.amountPaise ?? 0, payments: rentAgg._count._all, overdueInvoices },
   };
   res.json(body);
 });

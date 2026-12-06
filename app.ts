@@ -12,6 +12,8 @@ import { enquiriesRouter } from "./modules/enquiries/routes";
 import { leasesRouter } from "./modules/leases/routes";
 import { listingsRouter } from "./modules/listings/routes";
 import { propertiesRouter } from "./modules/properties/routes";
+import { invoicesRouter, paymentsRouter, payoutAccountRouter } from "./modules/billing/routes";
+import { webhooksRouter } from "./modules/billing/webhooks";
 import { savedSearchesRouter } from "./modules/saved-searches/routes";
 import { localUploadsEnabled, uploadsRouter } from "./modules/uploads/routes";
 
@@ -30,6 +32,8 @@ export function createApp() {
     }),
   );
   if (localUploadsEnabled) app.use("/uploads", uploadsRouter);
+  // Webhooks need the raw body for signature checks, so they mount before the JSON parser.
+  app.use("/webhooks", webhooksRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
 
@@ -42,6 +46,9 @@ export function createApp() {
   app.use("/enquiries", enquiriesRouter);
   app.use("/saved-searches", savedSearchesRouter);
   app.use("/leases", leasesRouter);
+  app.use("/invoices", invoicesRouter);
+  app.use("/payments", paymentsRouter);
+  app.use("/payout-account", payoutAccountRouter);
   app.use("/admin", adminRouter);
 
   app.use(notFoundHandler);
