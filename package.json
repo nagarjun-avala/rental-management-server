@@ -24,7 +24,6 @@
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
@@ -40,6 +39,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1184.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@types/express": "^5.0.6",
     "bcryptjs": "^3.0.3",
     "bullmq": "^6.7.12",
     "cookie-parser": "^1.4.7",
