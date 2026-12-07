@@ -67,13 +67,16 @@ webhooksRouter.post("/razorpay", raw({ type: "*/*", limit: "1mb" }), async (req:
   const body = req.body as Buffer;
   const sig = req.header("x-razorpay-signature") ?? "";
   if (!Buffer.isBuffer(body) || !sig || !gateway().verifyWebhook(body, sig)) {
+    req.log.warn({ gateway: gateway().name, hasSignature: Boolean(sig) }, "Webhook signature didn't verify");
     res.status(400).json({ error: { code: "BAD_SIGNATURE", message: "Signature didn't verify" } });
     return;
   }
   const evt = JSON.parse(body.toString("utf8")) as RzpEvent;
   const id = req.header("x-razorpay-event-id") ?? evt.id ?? `${evt.event}:${evt.payload.payment?.entity.id ?? evt.payload.transfer?.entity.id ?? ""}`;
   const seen = await prisma.gatewayEvent.findUnique({ where: { id } });
+  const log = req.log.child({ gateway: gateway().name, eventId: id, event: evt.event });
   if (seen?.processedAt) {
+    log.info("Duplicate webhook ignored");
     res.json({ ok: true, duplicate: true });
     return;
   }
@@ -83,8 +86,10 @@ webhooksRouter.post("/razorpay", raw({ type: "*/*", limit: "1mb" }), async (req:
   try {
     await handle(evt);
     await prisma.gatewayEvent.update({ where: { id }, data: { processedAt: new Date(), error: null } });
+    log.info("Webhook processed");
     res.json({ ok: true });
   } catch (e) {
+    log.error({ err: e }, "Webhook processing failed; gateway will retry");
     await prisma.gatewayEvent.update({ where: { id }, data: { error: String(e).slice(0, 500) } }).catch(() => undefined);
     // 500 makes Razorpay retry later.
     res.status(500).json({ error: { code: "WEBHOOK_FAILED", message: "Could not process event" } });

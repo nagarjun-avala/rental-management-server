@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
+import { logger } from "./logger";
 
 /*
  * Prisma 7 talks to Postgres through node-postgres (pg.Pool), not its own engine.
@@ -32,7 +33,7 @@ const adapter = new PrismaPg(
   },
   {
     // A broken idle connection must not crash the process; pg drops it and opens a new one.
-    onPoolError: (err) => console.error("[db] pool error:", err.message),
+    onPoolError: (err) => logger.error({ err, component: "db" }, "Database pool error"),
   },
 );
 

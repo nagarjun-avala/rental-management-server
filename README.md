@@ -62,6 +62,19 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker only) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+| `LOG_LEVEL` | `info` (`silent` in tests) | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
+| `LOG_PRETTY` | on in development | Set `false` to get raw JSON lines in development too |
+| `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
+
+## Logging
+
+The API, the worker and scripts log structured JSON with [pino](https://getpino.io) (`lib/logger.ts`), one object per line on stdout, which Render shows in its Logs tab and log platforms (Grafana Loki, Better Stack, Datadog) can ingest as is.
+
+- **One line per request** (`middleware/request-logger.ts`, pino-http): method, path (query string dropped), status, duration, client IP and user agent. 4xx logs as `warn`, 5xx as `error` with the stack. `/health` is not logged.
+- **Request IDs:** every request gets a `reqId`. An incoming `X-Request-Id` header is reused if it looks safe (letters, digits, `._:-`, up to 128 chars), otherwise a UUID is generated. It is returned in the `X-Request-Id` response header (readable by the frontends through CORS), so a user-reported error can be found in the logs.
+- **In handlers,** log with `req.log.info({ ... }, "message")` so the line carries the `reqId`. Elsewhere import `logger` from `lib/logger`. Pass errors as `{ err }` to get the type, message and stack.
+- **Redaction:** auth and cookie headers, `Set-Cookie`, the Razorpay signature header, and any field named like a password, token, secret, signature, PAN, Aadhaar, phone, OTP, bank account number or UPI ID (up to three levels deep), plus secret env var names, are written as `[redacted]`. Add new sensitive field names to `SENSITIVE_KEYS` in `lib/logger.ts`.
+- **Development** output is pretty-printed by `pino-pretty` (a devDependency). Production never loads it.
 
 ## API at a glance
 

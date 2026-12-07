@@ -6,6 +6,7 @@ import { config } from "./config";
 import { APP_HEADER } from "./contracts";
 import { jsonReplacer } from "./lib/serialize";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
+import { REQUEST_ID_HEADER, requestLogger } from "./middleware/request-logger";
 import { adminRouter } from "./modules/admin/routes";
 import { authRouter } from "./modules/auth/routes";
 import { enquiriesRouter } from "./modules/enquiries/routes";
@@ -23,12 +24,15 @@ export function createApp() {
   app.set("json replacer", jsonReplacer);
   app.disable("x-powered-by");
 
+  // First, so every later middleware and handler has req.log with the request ID.
+  app.use(requestLogger);
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(
     cors({
       origin: config.corsOrigins,
       credentials: true,
-      allowedHeaders: ["Content-Type", "Authorization", APP_HEADER],
+      allowedHeaders: ["Content-Type", "Authorization", APP_HEADER, REQUEST_ID_HEADER],
+      exposedHeaders: [REQUEST_ID_HEADER],
     }),
   );
   if (localUploadsEnabled) app.use("/uploads", uploadsRouter);

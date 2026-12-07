@@ -4,6 +4,6 @@
         "rootDir": ".",
         "declaration": false
     },
-    "include": ["server.ts", "src/**/*.ts"],
+    "include": ["server.ts", "worker.ts", "scripts/**/*.ts"],
     "exclude": ["node_modules", "dist", "test"]
 }

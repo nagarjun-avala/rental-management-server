@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { logger } from "./lib/logger";
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -33,24 +34,26 @@ const envSchema = z.object({
   REDIS_URL: z.string().default("redis://localhost:6379"),
   /** When the daily billing job runs, in Asia/Kolkata time (cron syntax). */
   BILLING_CRON: z.string().default("30 0 * * *"),
+  /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
+  LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
-  console.error("Invalid environment:", z.prettifyError(parsed.error));
+  logger.fatal(`Invalid environment:\n${z.prettifyError(parsed.error)}`);
   process.exit(1);
 }
 if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "local") {
-  console.error("STORAGE_DRIVER=local is for development only. Use s3 in production.");
+  logger.fatal("STORAGE_DRIVER=local is for development only. Use s3 in production.");
   process.exit(1);
 }
 
 if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_GATEWAY === "mock") {
-  console.error("PAYMENT_GATEWAY=mock is for development only. Use razorpay in production.");
+  logger.fatal("PAYMENT_GATEWAY=mock is for development only. Use razorpay in production.");
   process.exit(1);
 }
 if (parsed.data.PAYMENT_GATEWAY === "razorpay" && (!parsed.data.RAZORPAY_KEY_ID || !parsed.data.RAZORPAY_KEY_SECRET || !parsed.data.RAZORPAY_WEBHOOK_SECRET)) {
-  console.error("PAYMENT_GATEWAY=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.");
+  logger.fatal("PAYMENT_GATEWAY=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.");
   process.exit(1);
 }
 

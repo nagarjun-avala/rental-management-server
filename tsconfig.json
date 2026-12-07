@@ -13,5 +13,5 @@
     "test",
     "prisma/seed.ts",
     "generated"
-, "modules", "app.ts", "config.ts", "server.ts", "middleware", "lib", "contracts"  ]
+, "modules", "app.ts", "config.ts", "server.ts", "worker.ts", "scripts", "middleware", "lib", "contracts"  ]
 }

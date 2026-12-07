@@ -6,6 +6,7 @@
 import { Worker } from "bullmq";
 import { config } from "./config";
 import { BILLING_QUEUE, DAILY_JOB, billingQueue, redisConnection } from "./jobs/queue";
+import { logger } from "./lib/logger";
 import { prisma } from "./lib/prisma";
 import { runBilling } from "./modules/billing/service";
 
@@ -18,16 +19,23 @@ async function main() {
   const worker = new Worker(
     BILLING_QUEUE,
     async (job) => {
+      const log = logger.child({ queue: BILLING_QUEUE, job: job.name, jobId: job.id, attempt: job.attemptsMade + 1 });
+      const started = Date.now();
+      log.info("Billing job started");
       const result = await runBilling();
-      console.log(`[billing] ${job.name}`, result);
+      log.info({ result, durationMs: Date.now() - started }, "Billing job finished");
       return result;
     },
     { connection: redisConnection(), concurrency: 1 },
   );
-  worker.on("failed", (job, err) => console.error(`[billing] ${job?.name} failed:`, err));
-  console.log(`HomeLedger worker: billing scheduled "${config.BILLING_CRON}" Asia/Kolkata`);
+  worker.on("failed", (job, err) =>
+    logger.error({ err, queue: BILLING_QUEUE, job: job?.name, jobId: job?.id, attempts: job?.attemptsMade }, "Billing job failed"),
+  );
+  worker.on("error", (err) => logger.error({ err, queue: BILLING_QUEUE }, "Worker error"));
+  logger.info({ cron: config.BILLING_CRON, tz: "Asia/Kolkata" }, `HomeLedger worker: billing scheduled "${config.BILLING_CRON}" Asia/Kolkata`);
 
-  const stop = async () => {
+  const stop = async (signal: NodeJS.Signals) => {
+    logger.info({ signal }, "Worker shutting down");
     await worker.close();
     await billingQueue().close();
     await prisma.$disconnect();
@@ -37,7 +45,7 @@ async function main() {
   process.on("SIGINT", stop);
 }
 
-main().catch((e) => {
-  console.error(e);
+main().catch((err) => {
+  logger.fatal({ err }, "Worker failed to start");
   process.exit(1);
 });
