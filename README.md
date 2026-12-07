@@ -17,6 +17,13 @@ npm run worker                # second terminal: daily billing job (needs Redis)
 
 Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 
+If your database was created with `prisma db push` (no migration history), `migrate deploy` stops with error P3005. Mark the first migration as already applied, then deploy the rest:
+
+```bash
+npx prisma migrate resolve --applied 20261207000000_init
+npx prisma migrate deploy
+```
+
 Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev`.
 
 ## Scripts
