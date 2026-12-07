@@ -9,3 +9,6 @@ node_modules
 
 # Vitest reports and artifacts
 .vitest/
+# Local storage driver (development and tests)
+.uploads/
+.uploads-test/
