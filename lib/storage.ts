@@ -15,9 +15,13 @@ export interface UploadTarget {
 export interface Storage {
   createUploadUrl(key: string, contentType: string, sizeBytes: number): Promise<UploadTarget>;
   publicUrl(key: string): Promise<string>;
+  /** Short-lived link for private files (repair bills, inspection and ticket photos): always presigned on S3. */
+  privateUrl(key: string): Promise<string>;
   /** Returns size in bytes, or null if the object does not exist. */
   head(key: string): Promise<number | null>;
   remove(key: string): Promise<void>;
+  /** Reads a whole object (small files only, e.g. a repair bill to hash). Null if it doesn't exist. */
+  read(key: string): Promise<Buffer | null>;
 }
 
 const UPLOAD_TTL = 600;
@@ -45,6 +49,10 @@ class S3Storage implements Storage {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
   }
 
+  async privateUrl(key: string): Promise<string> {
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
+  }
+
   async head(key: string): Promise<number | null> {
     try {
       const r = await this.client.send(new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
@@ -56,6 +64,16 @@ class S3Storage implements Storage {
 
   async remove(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+  }
+
+  async read(key: string): Promise<Buffer | null> {
+    try {
+      const r = await this.client.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+      if (!r.Body) return null;
+      return Buffer.from(await r.Body.transformToByteArray());
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -83,6 +101,9 @@ class LocalStorage implements Storage {
   async publicUrl(key: string): Promise<string> {
     return `${config.PUBLIC_API_URL}/uploads/${key}`;
   }
+  async privateUrl(key: string): Promise<string> {
+    return this.publicUrl(key);
+  }
   async head(key: string): Promise<number | null> {
     try {
       return (await fs.stat(localPath(key))).size;
@@ -92,6 +113,13 @@ class LocalStorage implements Storage {
   }
   async remove(key: string): Promise<void> {
     await fs.rm(localPath(key), { force: true });
+  }
+  async read(key: string): Promise<Buffer | null> {
+    try {
+      return await fs.readFile(localPath(key));
+    } catch {
+      return null;
+    }
   }
 }
 

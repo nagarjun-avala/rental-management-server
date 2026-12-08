@@ -34,6 +34,8 @@ const envSchema = z.object({
   REDIS_URL: z.string().default("redis://localhost:6379"),
   /** When the daily billing job runs, in Asia/Kolkata time (cron syntax). */
   BILLING_CRON: z.string().default("30 0 * * *"),
+  /** Phase 3: ticket response-time check (cron syntax, Asia/Kolkata). */
+  SLA_CRON: z.string().default("*/15 * * * *"),
   /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });

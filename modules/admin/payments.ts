@@ -85,7 +85,7 @@ adminPaymentsRouter.get("/stats", async (_req, res) => {
   const today = istToday();
   const from = istInstant(monthStart(today));
   const thisMonth = monthStart(today);
-  const [byChannel, invoicesThisMonth, paidInvoicesThisMonth, open, failed, refunded, pending, balances, capturedSum, onlineLedger, invoiceSum, receivableLedger, tPending, tFailed, payoutsPending] =
+  const [byChannel, invoicesThisMonth, paidInvoicesThisMonth, open, failed, refunded, pending, balances, capturedSum, onlineLedger, invoiceSum, receivableLedger, tPending, tFailed, payoutsPending, creditSum] =
     await Promise.all([
       prisma.payment.groupBy({ by: ["channel"], where: { status: { in: ["CAPTURED", "CONFIRMED"] }, paidAt: { gte: from } }, _sum: { amountPaise: true }, _count: { _all: true } }),
       prisma.rentInvoice.count({ where: { status: { not: "VOID" }, periodStart: { gte: thisMonth } , kind: "RENT" } }),
@@ -103,6 +103,7 @@ adminPaymentsRouter.get("/stats", async (_req, res) => {
       prisma.payment.count({ where: { transferStatus: "PENDING" } }),
       prisma.payment.count({ where: { transferStatus: "FAILED" } }),
       prisma.payoutAccount.count({ where: { status: "PENDING" } }),
+      prisma.repairCredit.aggregate({ _sum: { amountPaise: true, appliedPaise: true, settledPaise: true } }),
     ]);
   const ch = (c: "ONLINE" | "OFFLINE") => byChannel.find((b) => b.channel === c);
   const overdue = open.filter((o) => o.dueDate < today);
@@ -135,6 +136,12 @@ adminPaymentsRouter.get("/stats", async (_req, res) => {
         ok: outstandingByInvoices === receivable,
         detail: `Invoices outstanding ${outstandingByInvoices} paise, ledger ${receivable} paise`,
       },
+      (() => {
+        // Phase 3: credit granted minus credit used must equal what the REPAIR_CREDIT account still owes tenants.
+        const owed = (creditSum._sum.amountPaise ?? 0) - (creditSum._sum.appliedPaise ?? 0) - (creditSum._sum.settledPaise ?? 0);
+        const ledger = -(balances.find((b) => b.account === "REPAIR_CREDIT")?._sum.amountPaise ?? 0);
+        return { name: "Repair credits match the ledger", ok: owed === ledger, detail: `Credits unused ${owed} paise, ledger ${ledger} paise` };
+      })(),
       {
         name: "Ledger balances to zero",
         ok: balances.reduce((s, b) => s + (b._sum.amountPaise ?? 0), 0) === 0,

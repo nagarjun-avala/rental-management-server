@@ -7,8 +7,10 @@ export const api = () => request(app);
 
 export async function resetDb() {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "gateway_events", "ledger_entries", "ledger_transactions", "payments", "rent_invoices", "payout_accounts", "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+    `TRUNCATE "notifications", "dispute_events", "disputes", "deposit_settlements", "inspections", "invoice_credits", "repair_credits", "repair_expenses", "ticket_events", "ticket_photos", "tickets", "vendors", "gateway_events", "ledger_entries", "ledger_transactions", "payments", "rent_invoices", "payout_accounts", "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
   );
+  // Platform settings back to defaults (the 30% repair credit cap).
+  await prisma.$executeRawUnsafe(`UPDATE "platform_settings" SET "repairCreditCapBps" = 3000, "updatedById" = NULL`);
 }
 
 let n = 0;

@@ -17,6 +17,12 @@ import { invoicesRouter, paymentsRouter, payoutAccountRouter } from "./modules/b
 import { webhooksRouter } from "./modules/billing/webhooks";
 import { savedSearchesRouter } from "./modules/saved-searches/routes";
 import { localUploadsEnabled, uploadsRouter } from "./modules/uploads/routes";
+import { disputesRouter } from "./modules/maintenance/disputes";
+import { expensesRouter } from "./modules/maintenance/expenses";
+import { moveoutRouter } from "./modules/maintenance/moveout";
+import { ticketsRouter } from "./modules/maintenance/tickets";
+import { vendorsRouter } from "./modules/maintenance/vendors";
+import { notificationsRouter } from "./modules/notifications/routes";
 
 export function createApp() {
   const app = express();
@@ -50,6 +56,13 @@ export function createApp() {
   app.use("/enquiries", enquiriesRouter);
   app.use("/saved-searches", savedSearchesRouter);
   app.use("/leases", leasesRouter);
+  // Phase 3: /leases/:id/credit, /inspections/:kind, /deposit (after leasesRouter, which owns /leases/:id itself).
+  app.use("/leases", moveoutRouter);
+  app.use("/tickets", ticketsRouter);
+  app.use("/vendors", vendorsRouter);
+  app.use("/expenses", expensesRouter);
+  app.use("/disputes", disputesRouter);
+  app.use("/notifications", notificationsRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/payments", paymentsRouter);
   app.use("/payout-account", payoutAccountRouter);

@@ -100,6 +100,10 @@ model User {
   listingReports ListingReport[] @relation("ReportReporter")
   payments       Payment[]       @relation("PaymentPayer")
   payoutAccount  PayoutAccount?
+  ticketsRaised  Ticket[]        @relation("TicketRaisedBy")
+  vendors        Vendor[]
+  expenses       RepairExpense[] @relation("ExpenseTenant")
+  notifications  Notification[]
 
   @@map("users")
 }
@@ -144,6 +148,8 @@ model Property {
   totalFloors  Int?
   furnishing   Furnishing
   amenities    String[]
+  /// Phase 3: owner's override of the platform repair credit cap (basis points of monthly rent per invoice). Null = platform default.
+  repairCreditCapBps Int?
   deletedAt    DateTime?
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
@@ -270,8 +276,13 @@ model Lease {
   escalationBps      Int         @default(500)
   lateFeeGraceDays   Int         @default(3)
   lateFeePerDayPaise Int         @default(0)
-  /// Max tenant repair credit per month, basis points of one month's rent (Phase 3).
+  /// Not used for the cap any more (2026-12-08): the cap is the platform setting or the property's override.
   repairCreditCapBps Int         @default(3000)
+  /// Phase 3: response promise shown to the tenant, hours to acknowledge an urgent / a normal ticket.
+  ackHoursUrgent     Int         @default(4)
+  ackHoursNormal     Int         @default(48)
+  /// Phase 3: days after move-out the owner has to refund the deposit.
+  depositRefundDays  Int         @default(30)
   terms              String      @default("")
   /// Phase 2+: generated agreement PDF in object storage.
   agreementKey       String?
@@ -288,6 +299,12 @@ model Lease {
   invoices           RentInvoice[]
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
+  tickets            Ticket[]
+  expenses           RepairExpense[]
+  repairCredits      RepairCredit[]
+  inspections        Inspection[]
+  depositSettlement  DepositSettlement?
+  disputes           Dispute[]
 
   @@index([ownerId, status])
   @@index([tenantId, status])
@@ -446,6 +463,7 @@ model RentInvoice {
 
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
+  credits            InvoiceCredit[]
 
   @@unique([leaseId, kind, periodStart])
   @@index([status, dueDate])
@@ -570,6 +588,8 @@ model PayoutAccount {
 ///  OWNER_RECEIVED     money that reached the owner: paid to them directly, or settled to them
 ///  GATEWAY_CLEARING   captured online, not yet settled to the owner
 ///  GATEWAY_FEES       gateway fees
+///  REPAIR_CREDIT      approved tenant-paid repairs the owner still owes the tenant (liability, Phase 3)
+///  OWNER_DEDUCTIONS   deposit deductions kept by owners at move-out (income, Phase 3)
 enum LedgerAccount {
   TENANT_RECEIVABLE
   OWNER_RENT
@@ -577,6 +597,8 @@ enum LedgerAccount {
   OWNER_RECEIVED
   GATEWAY_CLEARING
   GATEWAY_FEES
+  REPAIR_CREDIT
+  OWNER_DEDUCTIONS
 }
 
 /// Append-only (DB trigger). Corrections are new reversing transactions.
@@ -628,4 +650,365 @@ model GatewayEvent {
 
   @@index([receivedAt])
   @@map("gateway_events")
+}
+// ---------------------------------------------------------------------------
+// Phase 3: tickets, tenant-paid repairs, rent credit, move-out, disputes, notifications
+// ---------------------------------------------------------------------------
+
+enum TicketCategory {
+  PLUMBING
+  ELECTRICAL
+  APPLIANCE
+  CARPENTRY
+  PAINTING
+  PEST
+  SECURITY
+  OTHER
+}
+
+enum TicketUrgency {
+  URGENT
+  HIGH
+  NORMAL
+  LOW
+}
+
+/// OPEN -> ACKNOWLEDGED -> SCHEDULED -> FIXED -> CONFIRMED; FIXED -> REOPENED (back to the owner); OPEN|ACKNOWLEDGED -> CANCELLED (tenant).
+enum TicketStatus {
+  OPEN
+  ACKNOWLEDGED
+  SCHEDULED
+  FIXED
+  CONFIRMED
+  REOPENED
+  CANCELLED
+}
+
+/// Something the tenant asks the owner to fix (owner pays). SLA due times are set from the urgency when raised.
+model Ticket {
+  id                String         @id @default(cuid())
+  /// Human number, shown as TKT-000123.
+  seq               Int            @unique @default(autoincrement())
+  leaseId           String
+  lease             Lease          @relation(fields: [leaseId], references: [id])
+  propertyId        String
+  raisedById        String
+  raisedBy          User           @relation("TicketRaisedBy", fields: [raisedById], references: [id])
+  category          TicketCategory
+  urgency           TicketUrgency
+  title             String
+  description       String
+  status            TicketStatus   @default(OPEN)
+  vendorId          String?
+  vendor            Vendor?        @relation(fields: [vendorId], references: [id])
+  scheduledAt       DateTime?
+  ackDueAt          DateTime
+  resolveDueAt      DateTime
+  acknowledgedAt    DateTime?
+  fixedAt           DateTime?
+  confirmedAt       DateTime?
+  autoConfirmed     Boolean        @default(false)
+  reopenedCount     Int            @default(0)
+  cancelledAt       DateTime?
+  cancelReason      String?
+  /// Set by the ticket-sla job when the due time passed first (kept for HomeTrust in Phase 4).
+  ackBreachedAt     DateTime?
+  resolveBreachedAt DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  photos   TicketPhoto[]
+  events   TicketEvent[]
+  expenses RepairExpense[]
+
+  @@index([leaseId, status])
+  @@index([status, ackDueAt])
+  @@index([propertyId])
+  @@map("tickets")
+}
+
+model TicketPhoto {
+  id           String      @id @default(cuid())
+  ticketId     String
+  ticket       Ticket      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  storageKey   String      @unique
+  contentType  String
+  sizeBytes    Int
+  uploadedById String
+  status       PhotoStatus @default(PENDING)
+  createdAt    DateTime    @default(now())
+
+  @@index([ticketId])
+  @@map("ticket_photos")
+}
+
+/// The ticket's timeline: comments and status changes. Append-only (DB trigger).
+model TicketEvent {
+  id        String   @id @default(cuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id])
+  /// COMMENT, RAISED, ACKNOWLEDGED, SCHEDULED, FIXED, CONFIRMED, REOPENED, CANCELLED, SLA_BREACHED
+  kind      String
+  actorId   String?
+  body      String   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([ticketId, createdAt])
+  @@map("ticket_events")
+}
+
+/// The owner's own contacts (plumber, electrician...). HomeLedger doesn't pay vendors.
+model Vendor {
+  id         String    @id @default(cuid())
+  ownerId    String
+  owner      User      @relation(fields: [ownerId], references: [id])
+  name       String
+  trade      String
+  phone      String?
+  notes      String    @default("")
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  tickets Ticket[]
+
+  @@index([ownerId])
+  @@map("vendors")
+}
+
+enum ExpenseStatus {
+  PENDING
+  APPROVED
+  PARTLY_APPROVED
+  DISPUTED
+  REJECTED
+  WITHDRAWN
+}
+
+/// A repair the tenant paid for. Once approved, the approved amount becomes a RepairCredit on the lease.
+model RepairExpense {
+  id              String        @id @default(cuid())
+  /// Human number, shown as EXP-000123.
+  seq             Int           @unique @default(autoincrement())
+  leaseId         String
+  lease           Lease         @relation(fields: [leaseId], references: [id])
+  ticketId        String?
+  ticket          Ticket?       @relation(fields: [ticketId], references: [id])
+  tenantId        String
+  tenant          User          @relation("ExpenseTenant", fields: [tenantId], references: [id])
+  description     String
+  vendorName      String        @default("")
+  paidOn          DateTime      @db.Date
+  amountPaise     Int
+  approvedPaise   Int           @default(0)
+  billKey         String        @unique
+  billContentType String
+  /// SHA-256 of the bill file: the same bill can't be claimed twice (partial unique index, ignores withdrawn claims).
+  billSha256      String
+  status          ExpenseStatus @default(PENDING)
+  /// The owner must answer by then, or the claim is approved automatically.
+  reviewDueAt     DateTime
+  reviewedAt      DateTime?
+  reviewNote      String?
+  autoApproved    Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  credits RepairCredit[]
+
+  @@index([leaseId, status])
+  @@index([status, reviewDueAt])
+  @@map("repair_expenses")
+}
+
+/// Money the owner owes the tenant for an approved repair. Comes off later rent invoices (capped per invoice);
+/// whatever is left at move-out is settled with the deposit.
+model RepairCredit {
+  id           String         @id @default(cuid())
+  leaseId      String
+  lease        Lease          @relation(fields: [leaseId], references: [id])
+  expenseId    String?
+  expense      RepairExpense? @relation(fields: [expenseId], references: [id])
+  /// Set when an admin's dispute decision granted it.
+  disputeId    String?
+  amountPaise  Int
+  appliedPaise Int            @default(0)
+  settledPaise Int            @default(0)
+  memo         String
+  createdAt    DateTime       @default(now())
+
+  invoices InvoiceCredit[]
+
+  @@index([leaseId, createdAt])
+  @@map("repair_credits")
+}
+
+/// Which credits reduced which invoice.
+model InvoiceCredit {
+  id          String       @id @default(cuid())
+  invoiceId   String
+  invoice     RentInvoice  @relation(fields: [invoiceId], references: [id])
+  creditId    String
+  credit      RepairCredit @relation(fields: [creditId], references: [id])
+  amountPaise Int
+  createdAt   DateTime     @default(now())
+
+  @@unique([invoiceId, creditId])
+  @@map("invoice_credits")
+}
+
+enum InspectionKind {
+  MOVE_IN
+  MOVE_OUT
+}
+
+/// Room-by-room condition record. Either side edits until both sign; any edit clears both signatures.
+model Inspection {
+  id             String         @id @default(cuid())
+  leaseId        String
+  lease          Lease          @relation(fields: [leaseId], references: [id])
+  kind           InspectionKind
+  /// [{ room, item, condition, note, photoKeys[] }]
+  items          Json
+  ownerSignedAt  DateTime?
+  tenantSignedAt DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([leaseId, kind])
+  @@map("inspections")
+}
+
+/// PROPOSED (owner) -> AGREED (tenant accepts, or an admin decides a dispute) -> REFUNDED (owner records the refund).
+enum DepositStatus {
+  PROPOSED
+  DISPUTED
+  AGREED
+  REFUNDED
+}
+
+model DepositSettlement {
+  id              String        @id @default(cuid())
+  leaseId         String        @unique
+  lease           Lease         @relation(fields: [leaseId], references: [id])
+  status          DepositStatus @default(PROPOSED)
+  /// Deposit the tenant paid (paid amount of the deposit invoice).
+  depositPaise    Int
+  /// [{ category, label, amountPaise, note }]
+  deductions      Json
+  deductionsPaise Int
+  /// Unused repair credit returned with the deposit.
+  creditsPaise    Int
+  /// deposit - deductions + credits. Recomputed when agreed.
+  refundPaise     Int
+  proposedAt      DateTime      @default(now())
+  agreedAt        DateTime?
+  agreedBy        String?
+  refundedAt      DateTime?
+  refundMethod    String?
+  refundReference String?
+  dueBy           DateTime      @db.Date
+  overdueAt       DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@map("deposit_settlements")
+}
+
+enum DisputeKind {
+  REPAIR_EXPENSE
+  DEPOSIT_DEDUCTION
+  TICKET
+  RENT_CHARGE
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  WITHDRAWN
+}
+
+enum DisputeOutcome {
+  OWNER
+  TENANT
+  SPLIT
+}
+
+/// Escalated to HomeLedger. subjectId is the expense, settlement, ticket or invoice id (by kind).
+model Dispute {
+  id                 String          @id @default(cuid())
+  /// Human number, shown as DSP-000123.
+  seq                Int             @unique @default(autoincrement())
+  kind               DisputeKind
+  status             DisputeStatus   @default(OPEN)
+  leaseId            String
+  lease              Lease           @relation(fields: [leaseId], references: [id])
+  subjectId          String
+  /// e.g. "EXP-000012 Geyser repair", kept so lists don't need a lookup per kind.
+  subjectLabel       String
+  raisedById         String
+  againstId          String
+  /// Amount in question (paise), when money is involved.
+  amountPaise        Int?
+  statement          String
+  assignedAdminId    String?
+  outcome            DisputeOutcome?
+  /// For SPLIT: the amount that goes the tenant's way (credit granted, or deductions kept by the owner for deposits).
+  outcomeAmountPaise Int?
+  outcomeNote        String?
+  resolvedAt         DateTime?
+  resolvedById       String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  events DisputeEvent[]
+
+  @@index([status, createdAt])
+  @@index([leaseId])
+  @@map("disputes")
+}
+
+/// The dispute's timeline. Append-only (DB trigger).
+model DisputeEvent {
+  id          String   @id @default(cuid())
+  disputeId   String
+  dispute     Dispute  @relation(fields: [disputeId], references: [id])
+  /// USER, ADMIN or SYSTEM
+  actorType   String
+  actorId     String?
+  actorName   String
+  body        String
+  attachments String[]
+  createdAt   DateTime @default(now())
+
+  @@index([disputeId, createdAt])
+  @@map("dispute_events")
+}
+
+/// In-app notifications (the bell). Email/SMS delivery comes later.
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String    @default("")
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+/// Platform-wide settings, one row (id = 1). Changed by admins from the console.
+model PlatformSettings {
+  id                 Int      @id @default(1)
+  /// Default repair credit cap: basis points of one month's rent a single rent invoice can be reduced by. Properties can override.
+  repairCreditCapBps Int      @default(3000)
+  updatedById        String?
+  updatedAt          DateTime @updatedAt
+
+  @@map("platform_settings")
 }

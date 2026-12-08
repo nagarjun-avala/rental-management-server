@@ -124,6 +124,9 @@ export interface LeaseDTO {
   lateFeeGraceDays: number;
   lateFeePerDayPaise: number;
   repairCreditCapBps: number;
+  ackHoursUrgent: number;
+  ackHoursNormal: number;
+  depositRefundDays: number;
   terms: string;
   sentAt: string | null;
   tenantAcceptedAt: string | null;
@@ -190,6 +193,9 @@ export interface AdminStatsDTO {
   recentActivity: AuditEntryDTO[];
   /** Phase 2: rent paid this calendar month (online + confirmed offline), India time. */
   rent: { month: string; collectedPaise: number; payments: number; overdueInvoices: number };
+  /** Phase 3: disputes waiting for HomeLedger, and tickets past their response time. */
+  disputes: { open: number; unassigned: number };
+  tickets: { open: number; breached: number };
 }
 
 export interface AdminUserRowDTO {
@@ -234,6 +240,14 @@ export interface AdminUserDetailDTO extends AdminUserRowDTO {
     endDate: string;
   }[];
   history: AuditEntryDTO[];
+  /** Phase 3: tickets on this user's leases (as owner or tenant), newest first, and response-time misses. */
+  tickets?: {
+    open: number;
+    breached: number;
+    items: { id: string; number: string; title: string; urgency: string; status: string; property: string; ackBreached: boolean; resolveBreached: boolean; createdAt: string }[];
+  };
+  /** Phase 3: disputes this user raised or is named in. */
+  disputes?: { id: string; number: string; kind: string; status: string; amountPaise: number | null; createdAt: string }[];
 }
 
 export interface ListingReportDTO {

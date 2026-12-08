@@ -51,6 +51,9 @@ function dto(l: Row): LeaseDTO {
     lateFeeGraceDays: l.lateFeeGraceDays,
     lateFeePerDayPaise: l.lateFeePerDayPaise,
     repairCreditCapBps: l.repairCreditCapBps,
+    ackHoursUrgent: l.ackHoursUrgent,
+    ackHoursNormal: l.ackHoursNormal,
+    depositRefundDays: l.depositRefundDays,
     terms: l.terms,
     sentAt: iso(l.sentAt),
     tenantAcceptedAt: iso(l.tenantAcceptedAt),
@@ -155,6 +158,9 @@ const leaseUpdateSchema = z
     lateFeeGraceDays: z.number().int().min(0).max(30),
     lateFeePerDayPaise: z.number().int().nonnegative().max(2_147_483_647),
     repairCreditCapBps: z.number().int().min(0).max(10000),
+    ackHoursUrgent: z.number().int().min(1).max(72),
+    ackHoursNormal: z.number().int().min(1).max(168),
+    depositRefundDays: z.number().int().min(1).max(90),
     terms: z.string().trim().max(20000),
   })
   .partial();
@@ -168,6 +174,25 @@ leasesRouter.patch("/:id", requireRole("OWNER"), async (req, res) => {
   const end = input.endDate ?? l.endDate;
   if (end <= start) throw badRequest("End date must be after start date");
   res.json(await transition(l, ["DRAFT"], input));
+});
+
+/**
+ * Phase 3: the response promise (hours to acknowledge tickets) can change on a live lease.
+ * The repair credit cap is not per lease: it's the platform setting or the property's override.
+ */
+const maintenanceSettingsSchema = z
+  .object({
+    ackHoursUrgent: z.number().int().min(1).max(72),
+    ackHoursNormal: z.number().int().min(1).max(168),
+  })
+  .partial();
+
+leasesRouter.patch("/:id/maintenance-settings", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  expect(l, "DRAFT", "PENDING_TENANT", "ACTIVE", "NOTICE");
+  const input = parse(maintenanceSettingsSchema, req.body);
+  res.json(await transition(l, [l.status], input));
 });
 
 leasesRouter.post("/:id/send", requireRole("OWNER"), async (req, res) => {

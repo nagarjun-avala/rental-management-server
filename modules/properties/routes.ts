@@ -5,7 +5,10 @@ import {
   photoUploadRequestSchema,
   propertyInputSchema,
   propertyUpdateSchema,
+  propertyCapSchema,
+  type PropertyCapDTO,
 } from "../../contracts";
+import { platformCapBps } from "../maintenance/credit";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
@@ -64,6 +67,25 @@ propertiesRouter.delete("/:id", async (req, res) => {
     prisma.property.update({ where: { id: p.id }, data: { deletedAt: new Date() } }),
   ]);
   res.status(204).end();
+});
+
+// ---------- Phase 3: repair credit cap override (owner's own properties only) ----------
+async function capDto(propertyId: string, overrideBps: number | null): Promise<PropertyCapDTO> {
+  const platformBps = await platformCapBps();
+  return { propertyId, overrideBps, platformBps, effectiveBps: overrideBps ?? platformBps };
+}
+
+propertiesRouter.get("/:id/repair-credit-cap", async (req, res) => {
+  const p = await ownedProperty(req, param(req, "id"));
+  res.json(await capDto(p.id, p.repairCreditCapBps));
+});
+
+/** Null goes back to the platform default. Applies to rent invoices issued from now on. */
+propertiesRouter.put("/:id/repair-credit-cap", async (req, res) => {
+  const p = await ownedProperty(req, param(req, "id"));
+  const { repairCreditCapBps } = parse(propertyCapSchema, req.body);
+  await prisma.property.update({ where: { id: p.id }, data: { repairCreditCapBps } });
+  res.json(await capDto(p.id, repairCreditCapBps));
 });
 
 // ---------- Photos: presigned direct-to-storage upload ----------

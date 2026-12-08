@@ -191,6 +191,9 @@ export const leaseInputSchema = z
     lateFeePerDayPaise: intPaise.default(0),
     /** Cap on tenant repair credits per month, basis points of one month's rent (whiteboard: 30%). */
     repairCreditCapBps: z.number().int().min(0).max(10000).default(3000),
+    ackHoursUrgent: z.number().int().min(1).max(72).default(4),
+    ackHoursNormal: z.number().int().min(1).max(168).default(48),
+    depositRefundDays: z.number().int().min(1).max(90).default(30),
     terms: z.string().trim().max(20000).default(""),
   })
   .refine((v) => v.endDate > v.startDate, { message: "End date must be after start date", path: ["endDate"] });

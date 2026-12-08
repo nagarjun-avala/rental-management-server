@@ -10,6 +10,8 @@ import { adminListingsRouter } from "./listings";
 import { adminTeamRouter } from "./team";
 import { adminUsersRouter } from "./users";
 import { adminPaymentsRouter } from "./payments";
+import { adminDisputesRouter, adminTicketsRouter } from "./disputes";
+import { adminSettingsRouter } from "./settings";
 import { istToday, monthStart, ym } from "../../lib/dates";
 
 /**
@@ -24,6 +26,9 @@ adminRouter.use("/users", requirePermission("users.read"), adminUsersRouter);
 adminRouter.use("/listings", requirePermission("listings.read"), adminListingsRouter);
 adminRouter.use("/team", requirePermission("admins.manage"), adminTeamRouter);
 adminRouter.use("/payments", requirePermission("payments.read"), adminPaymentsRouter);
+adminRouter.use("/disputes", requirePermission("disputes.read"), adminDisputesRouter);
+adminRouter.use("/tickets", requirePermission("disputes.read"), adminTicketsRouter);
+adminRouter.use("/settings", adminSettingsRouter);
 
 const DAY = 86_400_000;
 
@@ -58,9 +63,17 @@ adminRouter.get("/stats", async (req, res) => {
 
   const today = istToday();
   const thisMonth = monthStart(today);
-  const [rentAgg, overdueInvoices] = await Promise.all([
+  const now = new Date();
+  const openTicket = { status: { in: ["OPEN", "ACKNOWLEDGED", "SCHEDULED", "REOPENED"] as ("OPEN" | "ACKNOWLEDGED" | "SCHEDULED" | "REOPENED")[] } };
+  const [rentAgg, overdueInvoices, openDisputes, unassignedDisputes, openTickets, breachedTickets] = await Promise.all([
     prisma.payment.aggregate({ where: { status: { in: ["CAPTURED", "CONFIRMED"] }, paidAt: { gte: new Date(thisMonth.getTime() - 330 * 60_000) } }, _sum: { amountPaise: true }, _count: { _all: true } }),
     prisma.rentInvoice.count({ where: { status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: today } } }),
+    prisma.dispute.count({ where: { status: { in: ["OPEN", "UNDER_REVIEW"] } } }),
+    prisma.dispute.count({ where: { status: { in: ["OPEN", "UNDER_REVIEW"] }, assignedAdminId: null } }),
+    prisma.ticket.count({ where: openTicket }),
+    prisma.ticket.count({
+      where: { ...openTicket, OR: [{ ackBreachedAt: { not: null } }, { resolveBreachedAt: { not: null } }, { acknowledgedAt: null, ackDueAt: { lt: now } }, { resolveDueAt: { lt: now } }] },
+    }),
   ]);
   const role = (r: string) => roleCounts.find((c) => c.role === r)?._count._all ?? 0;
   const lease = (s: string) => leaseCounts.find((c) => c.status === s)?._count._all ?? 0;
@@ -87,6 +100,8 @@ adminRouter.get("/stats", async (req, res) => {
     liveListingsByCity: cityRows.map((r) => ({ city: r.city, count: Number(r.n) })),
     recentActivity: recent.map(auditDTO),
     rent: { month: ym(thisMonth), collectedPaise: rentAgg._sum.amountPaise ?? 0, payments: rentAgg._count._all, overdueInvoices },
+    disputes: { open: openDisputes, unassigned: unassignedDisputes },
+    tickets: { open: openTickets, breached: breachedTickets },
   };
   res.json(body);
 });

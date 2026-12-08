@@ -10,6 +10,8 @@ import { addDays, istToday, ymd } from "../../lib/dates";
 import { post } from "../../lib/ledger";
 import { prisma } from "../../lib/prisma";
 import { lateFeeFor, planInvoices } from "./schedule";
+import { lockLease, planForInvoice, recordCreditUse, restoreCredits } from "../maintenance/credit";
+import { runDailyMaintenance } from "../maintenance/jobs";
 
 type Tx = Prisma.TransactionClient;
 
@@ -46,9 +48,18 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
   let created = 0;
   for (const p of plan) {
     if (have.has(`${p.kind}:${ymd(p.periodStart)}`)) continue;
-    const total = p.rentPaise + p.maintenancePaise + p.depositPaise;
+    const gross = p.rentPaise + p.maintenancePaise + p.depositPaise;
     try {
       await prisma.$transaction(async (tx) => {
+        // Phase 3: approved repair credit comes off rent invoices (capped, oldest credit first).
+        let uses: { creditId: string; amountPaise: number }[] = [];
+        if (p.kind === "RENT") {
+          await lockLease(tx, lease.id);
+          uses = await planForInvoice(tx, lease, p.periodStart, gross);
+        }
+        const credit = uses.reduce((s, u) => s + u.amountPaise, 0);
+        const total = gross - credit;
+        const issuedAt = opts.backdate ? p.issueOn : new Date();
         const inv = await tx.rentInvoice.create({
           data: {
             leaseId: lease.id,
@@ -59,11 +70,14 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
             rentPaise: p.rentPaise,
             maintenancePaise: p.maintenancePaise,
             depositPaise: p.depositPaise,
+            creditPaise: credit,
             totalPaise: total,
             billedDays: p.billedDays,
             monthDays: p.monthDays,
+            // Credit can cover a whole invoice (cap 100%, no maintenance): nothing left to pay.
+            ...(total === 0 ? { status: "PAID" as const, paidAt: issuedAt } : {}),
             // Seed/demo only: pretend it was issued on schedule.
-            ...(opts.backdate ? { issuedAt: p.issueOn } : {}),
+            ...(opts.backdate ? { issuedAt } : {}),
           },
         });
         await post(tx, {
@@ -75,9 +89,10 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
           occurredAt: inv.issuedAt,
           lines:
             p.kind === "DEPOSIT"
-              ? [["TENANT_RECEIVABLE", total], ["DEPOSIT_HELD", -total]]
-              : [["TENANT_RECEIVABLE", total], ["OWNER_RENT", -total]],
+              ? [["TENANT_RECEIVABLE", gross], ["DEPOSIT_HELD", -gross]]
+              : [["TENANT_RECEIVABLE", gross], ["OWNER_RENT", -gross]],
         });
+        await recordCreditUse(tx, inv, uses);
       });
       created++;
     } catch (e) {
@@ -129,6 +144,8 @@ export async function voidInvoice(tx: Tx, inv: RentInvoice, reason: string) {
   const pending = await tx.payment.count({ where: { invoiceId: inv.id, status: { in: ["PENDING_CONFIRMATION", "CREATED"] } } });
   if (pending) throw new Error("PENDING_PAYMENTS");
   const fresh = await tx.rentInvoice.findUniqueOrThrow({ where: { id: inv.id } });
+  // Phase 3: repair credit used by this invoice goes back to the tenant's balance for the next invoice.
+  const credit = fresh.creditPaise > 0 ? await restoreCredits(tx, inv.id) : 0;
   await post(tx, {
     idemKey: `invoice:${inv.id}:void`,
     kind: "INVOICE_VOID",
@@ -138,7 +155,7 @@ export async function voidInvoice(tx: Tx, inv: RentInvoice, reason: string) {
     lines:
       inv.kind === "DEPOSIT"
         ? [["DEPOSIT_HELD", fresh.totalPaise], ["TENANT_RECEIVABLE", -fresh.totalPaise]]
-        : [["OWNER_RENT", fresh.totalPaise], ["TENANT_RECEIVABLE", -fresh.totalPaise]],
+        : [["OWNER_RENT", fresh.totalPaise + credit], ["TENANT_RECEIVABLE", -fresh.totalPaise], ["REPAIR_CREDIT", -credit]],
   });
   return true;
 }
@@ -181,16 +198,20 @@ export async function expireStaleCheckouts(now = new Date()): Promise<number> {
 let lastRunAt: Date | null = null;
 export const lastBillingRunAt = () => lastRunAt;
 
-/** The daily job: end finished leases, issue invoices, accrue late fees, expire stale checkouts. */
+/**
+ * The daily job: end finished leases, Phase 3 maintenance (auto-approve repair bills first so their credit
+ * lands on today's invoices), issue invoices, accrue late fees, expire stale checkouts.
+ */
 export async function runBilling(asOf = istToday()): Promise<BillingRunResultDTO> {
   const leasesEnded = await endFinishedLeases(asOf);
+  const maintenance = await runDailyMaintenance(asOf);
   const leases = await prisma.lease.findMany({ where: { status: { in: ["ACTIVE", "NOTICE"] } } });
   let invoicesCreated = 0;
   for (const l of leases) invoicesCreated += await billLease(l, asOf);
   const lateFeesPosted = await accrueLateFees(asOf);
   const staleCheckoutsExpired = await expireStaleCheckouts();
   lastRunAt = new Date();
-  return { asOf: ymd(asOf), invoicesCreated, lateFeesPosted, leasesEnded, staleCheckoutsExpired };
+  return { asOf: ymd(asOf), invoicesCreated, lateFeesPosted, leasesEnded, staleCheckoutsExpired, ...maintenance };
 }
 
 // ---------- Money in and out ----------

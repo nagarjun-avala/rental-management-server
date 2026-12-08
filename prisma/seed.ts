@@ -3,7 +3,11 @@ import bcrypt from "bcryptjs";
 import { PaymentMethod, PrismaClient, type Role } from "../generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { addDays, istToday, monthStart, utcDay } from "../lib/dates";
+import { prisma as appPrisma } from "../lib/prisma";
 import {
   accrueLateFees,
   billLease,
@@ -55,6 +59,7 @@ async function main() {
 
   if (await prisma.property.count({ where: { ownerId: owner.id } })) {
     await seedPhase2();
+    await seedPhase3();
     console.log("Seed data already present.");
     return;
   }
@@ -202,6 +207,7 @@ async function main() {
     ],
   });
   await seedPhase2();
+  await seedPhase3();
   console.log(
     `Seeded. Logins (password "${PASSWORD}"): owner@homeledger.dev (owner app), tenant@homeledger.dev (tenant app), admin@homeledger.dev / trust@ / support@ / finance@ (admin app: super admin, trust and safety, support, finance)`,
   );
@@ -403,4 +409,102 @@ async function seedPhase2() {
   );
 }
 
-main().finally(() => prisma.$disconnect());
+// The billing helpers use the app's own client (lib/prisma); close both or Node keeps running.
+main().finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect()]));
+/**
+ * Phase 3 demo: the owner's vendors, tickets in every board column (one past its response time),
+ * and on local storage a repair bill from Asha waiting for review. Runs once (skips if any ticket exists).
+ */
+async function seedPhase3() {
+  if (await prisma.ticket.count()) return;
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
+  const leases = await prisma.lease.findMany({ where: { ownerId: owner.id, status: "ACTIVE" }, include: { tenant: true }, orderBy: { createdAt: "asc" } });
+  if (!leases.length) return;
+  await prisma.platformSettings.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+  const [ravi, sunil] = await Promise.all([
+    prisma.vendor.create({ data: { ownerId: owner.id, name: "Ravi Plumbing Works", trade: "Plumber", phone: "9845012345", notes: "Comes same day for leaks" } }),
+    prisma.vendor.create({ data: { ownerId: owner.id, name: "Sunil Electricals", trade: "Electrician", phone: "9886054321" } }),
+    prisma.vendor.create({ data: { ownerId: owner.id, name: "CleanNest Services", trade: "Cleaning", phone: "8050011223" } }),
+  ]);
+  const H = 3_600_000;
+  const now = Date.now();
+  type T = { lease: (typeof leases)[number]; title: string; category: "PLUMBING" | "ELECTRICAL" | "APPLIANCE" | "CARPENTRY"; urgency: "URGENT" | "HIGH" | "NORMAL" | "LOW"; hoursAgo: number; ack: number; resolve: number; status: "OPEN" | "ACKNOWLEDGED" | "SCHEDULED" | "FIXED" | "CONFIRMED"; vendorId?: string; description: string };
+  const l1 = leases[0]!;
+  const l2 = leases[1] ?? leases[0]!;
+  const rows: T[] = [
+    { lease: l1, title: "Kitchen tap leaking", category: "PLUMBING", urgency: "NORMAL", hoursAgo: 30, ack: 48, resolve: 336, status: "SCHEDULED", vendorId: ravi.id, description: "The cold tap under the kitchen sink drips all day." },
+    { lease: l2, title: "Geyser not heating", category: "APPLIANCE", urgency: "HIGH", hoursAgo: 30, ack: 24, resolve: 120, status: "OPEN", description: "No hot water since yesterday evening." },
+    { lease: l1, title: "Bedroom fan wobbles", category: "ELECTRICAL", urgency: "LOW", hoursAgo: 5, ack: 72, resolve: 720, status: "ACKNOWLEDGED", description: "Fan in the second bedroom shakes at high speed." },
+    { lease: l1, title: "Bathroom door latch broken", category: "CARPENTRY", urgency: "NORMAL", hoursAgo: 24 * 5, ack: 48, resolve: 336, status: "FIXED", vendorId: undefined, description: "Latch doesn't catch." },
+    { lease: l2, title: "Power socket sparking", category: "ELECTRICAL", urgency: "URGENT", hoursAgo: 24 * 20, ack: 4, resolve: 48, status: "CONFIRMED", vendorId: sunil.id, description: "Socket near the desk sparked when plugging in." },
+  ];
+  for (const r of rows) {
+    const created = new Date(now - r.hoursAgo * H);
+    const acked = r.status === "OPEN" ? null : new Date(created.getTime() + 3 * H);
+    const fixed = r.status === "FIXED" || r.status === "CONFIRMED" ? new Date(created.getTime() + 26 * H) : null;
+    const t = await prisma.ticket.create({
+      data: {
+        leaseId: r.lease.id,
+        propertyId: r.lease.propertyId,
+        raisedById: r.lease.tenantId,
+        category: r.category,
+        urgency: r.urgency,
+        title: r.title,
+        description: r.description,
+        status: r.status,
+        vendorId: r.vendorId,
+        scheduledAt: r.status === "SCHEDULED" ? new Date(now + 20 * H) : null,
+        ackDueAt: new Date(created.getTime() + r.ack * H),
+        resolveDueAt: new Date(created.getTime() + r.resolve * H),
+        acknowledgedAt: acked,
+        fixedAt: fixed,
+        confirmedAt: r.status === "CONFIRMED" ? new Date(created.getTime() + 40 * H) : null,
+        ackBreachedAt: !acked && created.getTime() + r.ack * H < now ? new Date(created.getTime() + r.ack * H) : null,
+        createdAt: created,
+      },
+    });
+    const ev = (kind: string, at: Date | null, actorId: string | null, body = "") => (at ? [{ ticketId: t.id, kind, actorId, body, createdAt: at }] : []);
+    await prisma.ticketEvent.createMany({
+      data: [
+        ...ev("RAISED", created, r.lease.tenantId, r.description),
+        ...ev("ACKNOWLEDGED", acked, owner.id),
+        ...(r.status === "SCHEDULED" ? ev("SCHEDULED", new Date(created.getTime() + 4 * H), owner.id, "Ravi Plumbing Works (Plumber) visits tomorrow") : []),
+        ...ev("FIXED", fixed, owner.id, "Done"),
+        ...(r.status === "CONFIRMED" ? ev("CONFIRMED", new Date(created.getTime() + 40 * H), r.lease.tenantId) : []),
+        ...(!acked && created.getTime() + r.ack * H < now ? ev("SLA_BREACHED", new Date(created.getTime() + r.ack * H), null, "Not acknowledged in time") : []),
+      ],
+    });
+  }
+
+  // A repair bill waiting for the owner (local storage only: the seed writes the file itself).
+  if ((process.env.STORAGE_DRIVER ?? "local") === "local") {
+    const key = `bills/${l2.id}/seed-${crypto.randomUUID()}.png`;
+    const file = path.resolve(process.env.LOCAL_UPLOAD_DIR ?? ".uploads", key);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    // 1x1 PNG stands in for a bill photo.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    await fs.writeFile(file, png);
+    await prisma.repairExpense.create({
+      data: {
+        leaseId: l2.id,
+        tenantId: l2.tenantId,
+        description: "Washing machine drain pipe replaced",
+        vendorName: "Anand Hardware",
+        paidOn: addDays(istToday(), -2),
+        amountPaise: 850_00,
+        billKey: key,
+        billContentType: "image/png",
+        billSha256: crypto.createHash("sha256").update(png).update(key).digest("hex"),
+        reviewDueAt: new Date(now + 5 * 24 * H),
+        createdAt: new Date(now - 2 * 24 * H),
+      },
+    });
+  }
+  await prisma.notification.createMany({
+    data: [
+      { userId: owner.id, type: "ticket.raised", title: "Geyser not heating", body: `${l2.tenant.name} raised a ticket. Acknowledge within 24 hours.`, link: "/maintenance" },
+      { userId: owner.id, type: "expense.submitted", title: `${l2.tenant.name} sent a repair bill: ₹850`, body: "Review it within 7 days or it's approved automatically.", link: "/maintenance" },
+    ],
+  });
+  console.log("Seeded Phase 3: vendors, tickets on the board, a repair bill waiting for review.");
+}

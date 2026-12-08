@@ -27,7 +27,7 @@ export type TransferStatus = (typeof TRANSFER_STATUSES)[number];
 export const PAYOUT_ACCOUNT_STATUSES = ["PENDING", "ACTIVE", "SUSPENDED"] as const;
 export type PayoutAccountStatus = (typeof PAYOUT_ACCOUNT_STATUSES)[number];
 
-export const LEDGER_ACCOUNTS = ["TENANT_RECEIVABLE", "OWNER_RENT", "DEPOSIT_HELD", "OWNER_RECEIVED", "GATEWAY_CLEARING", "GATEWAY_FEES"] as const;
+export const LEDGER_ACCOUNTS = ["TENANT_RECEIVABLE", "OWNER_RENT", "DEPOSIT_HELD", "OWNER_RECEIVED", "GATEWAY_CLEARING", "GATEWAY_FEES", "REPAIR_CREDIT", "OWNER_DEDUCTIONS"] as const;
 export type LedgerAccount = (typeof LEDGER_ACCOUNTS)[number];
 
 export const BILLING_LABELS: Record<string, string> = {
@@ -74,6 +74,14 @@ export const BILLING_LABELS: Record<string, string> = {
   REVERSED: "Reversed",
   SUSPENDED: "Suspended",
   REFUND: "Refund",
+  REPAIR_CREDIT: "Repair credits owed to tenants",
+  OWNER_DEDUCTIONS: "Deposit deductions kept by owners",
+  REPAIR_CREDIT_GRANTED: "Repair credit granted",
+  REPAIR_CREDIT_APPLIED: "Repair credit",
+  REPAIR_CREDIT_RESTORED: "Repair credit restored",
+  DEPOSIT_DEDUCTION: "Deposit deduction",
+  DEPOSIT_CREDIT_SETTLED: "Repair credit returned with deposit",
+  DEPOSIT_REFUND: "Deposit refunded",
 };
 export const billingLabel = (v: string) => BILLING_LABELS[v] ?? v;
 
@@ -347,4 +355,8 @@ export interface BillingRunResultDTO {
   lateFeesPosted: number;
   leasesEnded: number;
   staleCheckoutsExpired: number;
+  /** Phase 3 daily maintenance. */
+  expensesAutoApproved?: number;
+  ticketsAutoConfirmed?: number;
+  depositsOverdue?: number;
 }

@@ -10,6 +10,7 @@ import {
   type AdminUserRowDTO,
 } from "../../contracts";
 import { conflict, notFound } from "../../lib/errors";
+import { disputeNo, ticketNo } from "../../contracts";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { auditDTO, auditInclude, recordAudit } from "./audit";
@@ -89,6 +90,15 @@ adminUsersRouter.get("/:id", async (req, res) => {
   if (!u) throw notFound("User");
 
   const now = new Date();
+  // Phase 3: tickets and disputes on this user's leases (needs disputes.read).
+  const canDisputes = adminCan(req.admin!.role, "disputes.read");
+  const onLease = { lease: { OR: [{ ownerId: id }, { tenantId: id }] } };
+  const [ticketRows, disputeRows] = canDisputes
+    ? await Promise.all([
+        prisma.ticket.findMany({ where: onLease, include: { lease: { select: { property: { select: { title: true } } } } }, orderBy: { createdAt: "desc" }, take: 50 }),
+        prisma.dispute.findMany({ where: { OR: [{ raisedById: id }, { againstId: id }] }, orderBy: { createdAt: "desc" }, take: 20 }),
+      ])
+    : [[], []];
   const [tokens, enquiryCount, reportsFiled, properties, leases, history] = await Promise.all([
     prisma.refreshToken.findMany({
       where: { userId: id, revokedAt: null, expiresAt: { gt: now } },
@@ -164,6 +174,29 @@ adminUsersRouter.get("/:id", async (req, res) => {
       };
     }),
     history: history.map(auditDTO),
+    ...(canDisputes
+      ? {
+          tickets: (() => {
+            const open = ["OPEN", "ACKNOWLEDGED", "SCHEDULED", "REOPENED"];
+            const items = ticketRows.map((t) => {
+              const isOpen = open.includes(t.status);
+              return {
+                id: t.id,
+                number: ticketNo(t.seq),
+                title: t.title,
+                urgency: t.urgency,
+                status: t.status,
+                property: t.lease.property.title,
+                ackBreached: !!t.ackBreachedAt || (isOpen && !t.acknowledgedAt && t.ackDueAt < now),
+                resolveBreached: !!t.resolveBreachedAt || (isOpen && t.resolveDueAt < now),
+                createdAt: t.createdAt.toISOString(),
+              };
+            });
+            return { open: items.filter((t) => open.includes(t.status)).length, breached: items.filter((t) => t.ackBreached || t.resolveBreached).length, items: items.slice(0, 10) };
+          })(),
+          disputes: disputeRows.map((d) => ({ id: d.id, number: disputeNo(d.seq), kind: d.kind, status: d.status, amountPaise: d.amountPaise, createdAt: d.createdAt.toISOString() })),
+        }
+      : {}),
   };
   res.json(body);
 });

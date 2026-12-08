@@ -7,6 +7,8 @@ import { config } from "../config";
 
 export const BILLING_QUEUE = "billing";
 export const DAILY_JOB = "daily-billing";
+/** Phase 3: ticket response-time checks, every 15 minutes. */
+export const SLA_JOB = "ticket-sla";
 
 export function redisConnection() {
   const u = new URL(config.REDIS_URL);
