@@ -8,6 +8,7 @@ import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { billLease, voidInvoicesAfter } from "../billing/service";
 import { istToday } from "../../lib/dates";
+import { platformCapBps } from "../maintenance/credit";
 import type { LeaseStatementDTO } from "../../contracts";
 
 export const leasesRouter = Router();
@@ -22,7 +23,7 @@ leasesRouter.use(requireAuth);
  */
 
 const include = {
-  property: { select: { id: true, title: true, locality: true, city: true, addressLine1: true } },
+  property: { select: { id: true, title: true, locality: true, city: true, addressLine1: true, repairCreditCapBps: true } },
   owner: { select: { id: true, name: true, email: true } },
   tenant: { select: { id: true, name: true, email: true } },
 } as const;
@@ -31,7 +32,12 @@ type Row = Prisma.LeaseGetPayload<{ include: typeof include }>;
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-function dto(l: Row): LeaseDTO {
+/**
+ * platformBps: the admins' default repair credit cap. The lease reports the cap in force now (the
+ * property's override, else the default), not the unused Lease.repairCreditCapBps column.
+ */
+function dto(l: Row, platformBps: number): LeaseDTO {
+  const { repairCreditCapBps: propertyCapBps, ...property } = l.property;
   return {
     id: l.id,
     status: l.status,
@@ -50,7 +56,7 @@ function dto(l: Row): LeaseDTO {
     escalationBps: l.escalationBps,
     lateFeeGraceDays: l.lateFeeGraceDays,
     lateFeePerDayPaise: l.lateFeePerDayPaise,
-    repairCreditCapBps: l.repairCreditCapBps,
+    repairCreditCapBps: propertyCapBps ?? platformBps,
     ackHoursUrgent: l.ackHoursUrgent,
     ackHoursNormal: l.ackHoursNormal,
     depositRefundDays: l.depositRefundDays,
@@ -62,7 +68,7 @@ function dto(l: Row): LeaseDTO {
     moveOutDate: day(l.moveOutDate),
     endedAt: iso(l.endedAt),
     createdAt: l.createdAt.toISOString(),
-    property: l.property,
+    property,
     owner: l.owner,
     tenant: l.tenant,
   };
@@ -93,7 +99,7 @@ async function transition(l: Row, from: LeaseStatus[], data: Prisma.LeaseUpdateI
     }
     throw e;
   }
-  return dto(await prisma.lease.findUniqueOrThrow({ where: { id: l.id }, include }));
+  return dto(await prisma.lease.findUniqueOrThrow({ where: { id: l.id }, include }), await platformCapBps(prisma));
 }
 
 const startOfToday = () => {
@@ -110,13 +116,14 @@ leasesRouter.get("/", async (req, res) => {
   // Tenants never see drafts the owner has not sent yet.
   if (me.role === "TENANT") where.NOT = { status: "DRAFT" };
   const rows = await prisma.lease.findMany({ where: { ...where, status }, include, orderBy: { createdAt: "desc" } });
-  res.json({ items: rows.map(dto) });
+  const platformBps = await platformCapBps(prisma);
+  res.json({ items: rows.map((r) => dto(r, platformBps)) });
 });
 
 leasesRouter.get("/:id", async (req, res) => {
   const { l, isTenant, isOwner } = await loadForParty(req);
   if (isTenant && !isOwner && l.status === "DRAFT") throw notFound("Lease");
-  res.json(dto(l));
+  res.json(dto(l, await platformCapBps(prisma)));
 });
 
 // ---------- Owner ----------
@@ -141,7 +148,7 @@ leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
     data: { ...terms, listingId: listing.id, propertyId: listing.propertyId, ownerId: listing.property.ownerId, tenantId: tenant.id },
     include,
   });
-  res.status(201).json(dto(l));
+  res.status(201).json(dto(l, await platformCapBps(prisma)));
 });
 
 const leaseUpdateSchema = z

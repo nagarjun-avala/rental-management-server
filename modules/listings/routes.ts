@@ -1,3 +1,4 @@
+import { effectiveCapBps } from "../maintenance/credit";
 import { Router, type Request } from "express";
 import type { ListingStatus } from "../../generated/prisma/client";
 import {
@@ -80,7 +81,9 @@ listingsRouter.get("/:id", optionalAuth, async (req, res) => {
   const isOwner = !!me && l.property.ownerId === me.sub;
   // Non-owners can see live listings, plus LET/SOLD ones so old links show "no longer available".
   if (!isOwner && !["ACTIVE", "LET", "SOLD"].includes(l.status)) throw notFound("Listing");
-  res.json(await listingDTO(l, isOwner));
+  const dto = await listingDTO(l, isOwner);
+  if (l.kind === "RENT") dto.repairCreditCapBps = (await effectiveCapBps(prisma, l.propertyId)).bps;
+  res.json(dto);
 });
 
 listingsRouter.post("/", requireAuth, requireRole("OWNER"), async (req, res) => {

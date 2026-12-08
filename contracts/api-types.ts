@@ -63,6 +63,8 @@ export interface PropertyDTO {
 export type PublicPropertyDTO = Omit<PropertyDTO, "addressLine1" | "addressLine2" | "ownerId">;
 
 export interface ListingDTO {
+  /** Phase 3, listing detail only (rent): the repair credit cap in force for this property, basis points. */
+  repairCreditCapBps?: number;
   id: string;
   kind: ListingKind;
   status: ListingStatus;
@@ -123,6 +125,7 @@ export interface LeaseDTO {
   escalationBps: number;
   lateFeeGraceDays: number;
   lateFeePerDayPaise: number;
+  /** Repair credit cap in force now: the property's override, else the admins' platform default (Phase 3). */
   repairCreditCapBps: number;
   ackHoursUrgent: number;
   ackHoursNormal: number;

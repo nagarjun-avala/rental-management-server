@@ -28,6 +28,7 @@ import { prisma } from "../../lib/prisma";
 import { adminCan } from "../../contracts";
 import { disputeDto, disputeInclude, resolveDispute } from "../maintenance/disputes";
 import { expenseDto, expenseInclude, ticketDto, ticketInclude } from "../maintenance/shared";
+import { effectiveCapBps } from "../maintenance/credit";
 import { recordAudit } from "./audit";
 import { currentAdmin, requirePermission } from "./guard";
 
@@ -84,6 +85,7 @@ async function detail(id: string): Promise<AdminDisputeDetailDTO> {
     const s = await prisma.depositSettlement.findUnique({ where: { id: d.subjectId } });
     if (s)
       deposit = {
+        id: s.id,
         leaseId: s.leaseId,
         exists: true,
         status: s.status,
@@ -114,7 +116,7 @@ async function detail(id: string): Promise<AdminDisputeDetailDTO> {
       id: lease.id,
       rentPaise: lease.rentPaise,
       depositPaise: lease.depositPaise,
-      repairCreditCapBps: lease.repairCreditCapBps,
+      repairCreditCapBps: (await effectiveCapBps(prisma, lease.propertyId)).bps,
       startDate: lease.startDate.toISOString().slice(0, 10),
       endDate: lease.endDate.toISOString().slice(0, 10),
       status: lease.status,

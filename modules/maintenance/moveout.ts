@@ -136,6 +136,7 @@ async function depositDto(leaseId: string, isOwner: boolean): Promise<DepositSet
   const credits = s && (s.status === "AGREED" || s.status === "REFUNDED") ? s.creditsPaise : await remainingCredit(leaseId);
   const deductionsPaise = s?.deductionsPaise ?? 0;
   return {
+    id: s?.id ?? null,
     leaseId,
     exists: !!s,
     status: s?.status ?? null,

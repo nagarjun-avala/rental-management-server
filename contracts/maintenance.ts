@@ -374,6 +374,8 @@ export interface InspectionDTO {
 }
 
 export interface DepositSettlementDTO {
+  /** Settlement id (the subject of a deposit dispute); null until the owner proposes. */
+  id: string | null;
   leaseId: string;
   exists: boolean;
   status: DepositStatus | null;
