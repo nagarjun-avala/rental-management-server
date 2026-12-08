@@ -12,6 +12,7 @@ import { prisma } from "../../lib/prisma";
 import { lateFeeFor, planInvoices } from "./schedule";
 import { lockLease, planForInvoice, recordCreditUse, restoreCredits } from "../maintenance/credit";
 import { runDailyMaintenance } from "../maintenance/jobs";
+import { queueScoreRefresh } from "../scores/hooks";
 
 type Tx = Prisma.TransactionClient;
 
@@ -230,7 +231,7 @@ async function applyToInvoice(tx: Tx, invoiceId: string, amount: number, paidAt:
  */
 export async function capture(payment: Payment, g: { gatewayPaymentId: string; method: PaymentMethod | null; amountPaise: number; feePaise: number; at?: Date }) {
   const at = g.at ?? new Date();
-  return prisma.$transaction(async (tx) => {
+  const ok = await prisma.$transaction(async (tx) => {
     const r = await tx.payment.updateMany({
       where: { id: payment.id, status: { in: ["CREATED", "FAILED"] } },
       data: {
@@ -270,6 +271,9 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
     }
     return true;
   });
+  // Phase 4: a paid invoice is a Payment reliability event (also reached from the webhook, which has no hook).
+  if (ok) queueScoreRefresh(payment.payerId);
+  return ok;
 }
 
 /** Route: the captured money reached the owner's linked account. Idempotent. */

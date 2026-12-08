@@ -1,14 +1,16 @@
 import { effectiveCapBps } from "../maintenance/credit";
 import { Router, type Request } from "express";
-import type { ListingStatus } from "../../generated/prisma/client";
+import type { ListingStatus, Prisma } from "../../generated/prisma/client";
 import {
   enquiryInputSchema,
+  HTS_MODEL,
   listingReportSchema,
   listingInputSchema,
   listingSearchSchema,
   listingStatusChangeSchema,
   listingUpdateSchema,
   LISTING_STATUSES,
+  scoreBandOf,
 } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
@@ -46,9 +48,15 @@ async function ownedListing(req: Request, id: string) {
 }
 
 // ---------- Public search ----------
-listingsRouter.get("/", async (req, res) => {
+listingsRouter.get("/", optionalAuth, async (req, res) => {
   const f = parse(listingSearchSchema, req.query);
   const { where, orderBy } = buildSearch(f);
+  // Phase 4: "only homes I qualify for" uses the signed-in tenant's own score (no score yet = homes with no minimum).
+  if ((f.qualifies || f.qualifyScore) && f.kind === "RENT") {
+    const u = !f.qualifyScore && req.auth?.role === "TENANT" ? await prisma.user.findUnique({ where: { id: req.auth.sub }, select: { trustScore: true } }) : null;
+    const mine = f.qualifyScore ?? u?.trustScore ?? null;
+    (where.AND as Prisma.ListingWhereInput[]).push(mine == null ? { minScore: null } : { OR: [{ minScore: null }, { minScore: { lte: mine } }] });
+  }
   // Two plain reads; no transaction needed (a transaction holds one connection for
   // BEGIN/count/findMany/COMMIT and must win a connection within maxWait).
   const [total, rows] = await Promise.all([
@@ -83,6 +91,9 @@ listingsRouter.get("/:id", optionalAuth, async (req, res) => {
   if (!isOwner && !["ACTIVE", "LET", "SOLD"].includes(l.status)) throw notFound("Listing");
   const dto = await listingDTO(l, isOwner);
   if (l.kind === "RENT") dto.repairCreditCapBps = (await effectiveCapBps(prisma, l.propertyId)).bps;
+  // Phase 4: tenants see the owner's HomeTrust score on the listing (owner scores are about how they let homes).
+  const owner = await prisma.user.findUnique({ where: { id: l.property.ownerId }, select: { trustScore: true, trustConfidence: true } });
+  dto.ownerScore = owner?.trustScore != null ? { score: owner.trustScore, band: scoreBandOf(owner.trustScore), lowConfidence: (owner.trustConfidence ?? 0) < HTS_MODEL.lowConfidence } : null;
   res.json(dto);
 });
 
@@ -104,6 +115,7 @@ listingsRouter.post("/", requireAuth, requireRole("OWNER"), async (req, res) => 
           minLeaseMonths: input.minLeaseMonths,
           preferredTenants: input.preferredTenants,
           petsAllowed: input.petsAllowed,
+          minScore: input.minScore,
           pricePaise: BigInt(input.rentPaise),
         }
       : {
@@ -130,7 +142,7 @@ listingsRouter.patch("/:id", requireAuth, requireRole("OWNER"), async (req, res)
   const l = await ownedListing(req, param(req, "id"));
   if (!EDITABLE.includes(l.status)) throw conflict(`A ${l.status.toLowerCase()} listing cannot be edited`);
   const input = parse(listingUpdateSchema, req.body);
-  const rentFields = ["rentPaise", "depositPaise", "maintenancePaise", "minLeaseMonths", "preferredTenants", "petsAllowed"] as const;
+  const rentFields = ["rentPaise", "depositPaise", "maintenancePaise", "minLeaseMonths", "preferredTenants", "petsAllowed", "minScore"] as const;
   const saleFields = ["salePricePaise", "priceNegotiable"] as const;
   const wrong = l.kind === "RENT" ? saleFields.filter((k) => k in input) : rentFields.filter((k) => k in input);
   if (wrong.length) throw badRequest(`Fields not valid for a ${l.kind.toLowerCase()} listing: ${wrong.join(", ")}`);
@@ -193,9 +205,18 @@ listingsRouter.post("/:id/enquiries", requireAuth, requireRole("TENANT"), async 
   if (input.moveInDate && l.kind === "SALE") throw badRequest("Move-in date applies to rent listings only");
   const existing = await prisma.enquiry.findUnique({ where: { listingId_fromUserId: { listingId: l.id, fromUserId: me.sub } } });
   if (existing) throw conflict("You have already enquired about this listing");
-  const e = await prisma.enquiry.create({
-    data: { listingId: l.id, fromUserId: me.sub, message: input.message, phone: input.phone, moveInDate: input.moveInDate },
-    include: enquiryInclude,
+  if ((input.shareScore || input.offerKind) && l.kind !== "RENT") throw badRequest("Scores and offers apply to rent listings only");
+  // Phase 4: the score at the time of applying is kept on the enquiry, but the owner sees it only if shared.
+  const tenant = input.shareScore ? await prisma.user.findUnique({ where: { id: me.sub }, select: { trustScore: true } }) : null;
+  const e = await prisma.$transaction(async (tx) => {
+    const created = await tx.enquiry.create({
+      data: {
+        listingId: l.id, fromUserId: me.sub, message: input.message, phone: input.phone, moveInDate: input.moveInDate,
+        scoreAtApply: tenant?.trustScore ?? null, offerKind: input.offerKind ?? null, offerNote: input.offerKind ? (input.offerNote ?? null) : null,
+      },
+    });
+    if (input.shareScore) await tx.scoreShare.create({ data: { enquiryId: created.id, tenantId: me.sub, ownerId: l.property.ownerId } });
+    return tx.enquiry.findUniqueOrThrow({ where: { id: created.id }, include: enquiryInclude });
   });
   res.status(201).json(enquiryDTO(e));
 });

@@ -9,6 +9,7 @@ import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { billLease, voidInvoicesAfter } from "../billing/service";
 import { istToday } from "../../lib/dates";
 import { platformCapBps } from "../maintenance/credit";
+import { applicantScore } from "../scores/routes";
 import type { LeaseStatementDTO } from "../../contracts";
 
 export const leasesRouter = Router();
@@ -233,6 +234,14 @@ leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
   await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
   await voidInvoicesAfter(l.id, istToday(), "Lease ended");
   res.json(out);
+});
+
+/** Phase 4 (D4.2): the owner of a current lease sees their tenant's HomeTrust score and breakdown. */
+leasesRouter.get("/:id/tenant-score", requireRole("OWNER"), async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  if (!["ACTIVE", "NOTICE"].includes(l.status)) throw forbidden("Tenant scores are visible only during an active lease");
+  res.json(await applicantScore(l.tenantId, "lease"));
 });
 
 // ---------- Tenant ----------

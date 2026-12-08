@@ -88,6 +88,8 @@ export const rentListingSchema = listingBase.extend({
   minLeaseMonths: z.number().int().min(1).max(60).default(11),
   preferredTenants: z.enum(TENANT_PREFERENCES).default("ANY"),
   petsAllowed: z.boolean().default(false),
+  /** Phase 4: optional minimum HomeTrust score for applicants (a guide, not a hard block). */
+  minScore: z.number().int().min(300).max(900).nullable().default(null),
 });
 
 export const saleListingSchema = listingBase.extend({
@@ -112,6 +114,7 @@ export const listingUpdateSchema = z
     minLeaseMonths: z.number().int().min(1).max(60),
     preferredTenants: z.enum(TENANT_PREFERENCES),
     petsAllowed: z.boolean(),
+    minScore: z.number().int().min(300).max(900).nullable(),
     salePricePaise: paise.positive(),
     priceNegotiable: z.boolean(),
   })
@@ -148,6 +151,10 @@ export const listingSearchSchema = z.object({
   preferredTenants: z.enum(TENANT_PREFERENCES).optional(),
   petsAllowed: boolParam.optional(),
   availableBy: isoDate.optional(),
+  /** Phase 4 (signed-in tenants): only listings whose minimum score is at or below my HomeTrust score. */
+  qualifies: boolParam.optional(),
+  /** Phase 4: same filter with the score given (the tenant app's server-rendered search passes the tenant's own score). */
+  qualifyScore: z.coerce.number().int().min(300).max(900).optional(),
   sort: z.enum(SEARCH_SORTS).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
@@ -166,6 +173,11 @@ export const enquiryInputSchema = z.object({
   phone: indianPhone.optional(),
   /** Rent only: when the tenant would like to move in. */
   moveInDate: isoDate.optional(),
+  /** Phase 4: let this listing's owner see my HomeTrust score and breakdown (revocable). */
+  shareScore: z.boolean().default(false),
+  /** Phase 4: below the listing's minimum score, offer a higher deposit or a guarantor instead. */
+  offerKind: z.enum(["HIGHER_DEPOSIT", "GUARANTOR"]).optional(),
+  offerNote: z.string().trim().max(500).optional(),
 });
 export const enquiryStatusSchema = z.object({ status: z.enum(ENQUIRY_STATUSES) });
 

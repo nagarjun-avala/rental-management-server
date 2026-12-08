@@ -104,7 +104,16 @@ model User {
   vendors        Vendor[]
   expenses       RepairExpense[] @relation("ExpenseTenant")
   notifications  Notification[]
+  scoreEvents    ScoreEvent[]
+  scoreSnapshots ScoreSnapshot[]
+  scoreAppeals   ScoreAppeal[]
 
+  /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
+  trustScore      Int?
+  trustConfidence Float?
+  trustScoreAt    DateTime?
+
+  @@index([role, trustScore])
   @@map("users")
 }
 
@@ -230,10 +239,16 @@ model Enquiry {
   phone      String?
   moveInDate DateTime?     @db.Date
   status     EnquiryStatus @default(NEW)
+  /// Phase 4: the tenant's score when they applied (kept even if they later stop sharing).
+  scoreAtApply Int?
+  /// Phase 4: what a tenant below the listing's minimum score offers instead: HIGHER_DEPOSIT or GUARANTOR.
+  offerKind    String?
+  offerNote    String?
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
 
-  lease Lease?
+  lease      Lease?
+  scoreShare ScoreShare?
 
   @@unique([listingId, fromUserId])
   @@map("enquiries")
@@ -1011,4 +1026,121 @@ model PlatformSettings {
   updatedAt          DateTime @updatedAt
 
   @@map("platform_settings")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: HomeTrust scoring
+// ---------------------------------------------------------------------------
+
+/// Tenant categories, then owner categories. SERIOUS is a serious event (severity), recorded only by a super admin.
+enum ScoreCategory {
+  PAYMENT_RELIABILITY
+  PROPERTY_CARE
+  TENANCY_STABILITY
+  CONDUCT
+  AFFORDABILITY
+  VERIFICATION
+  OWNER_RATINGS
+  MAINTENANCE_RESPONSE
+  EXPENSE_REIMBURSEMENT
+  LISTING_HONESTY
+  DEPOSIT_RETURN
+  TENANT_RATINGS
+  COMPLIANCE_KYC
+  TENANT_RETENTION
+  SERIOUS
+}
+
+enum ScoreAppealStatus {
+  OPEN
+  UPHELD
+  REJECTED
+}
+
+/// Something that happened that moves a score. Append-only (DB trigger): the only change allowed is voiding it
+/// (an upheld appeal, or an admin restoring a taken-down listing). One event per source per category per user.
+model ScoreEvent {
+  id                String        @id @default(cuid())
+  userId            String
+  user              User          @relation(fields: [userId], references: [id])
+  role              Role
+  category          ScoreCategory
+  /// 0..1, how good the outcome was (DB CHECK).
+  outcome           Float
+  /// Trust in the source, e.g. 0.9 for owner-confirmed direct payments (D4.5).
+  weight            Float         @default(1)
+  /// SERIOUS only: 0.05..0.30.
+  severity          Float?
+  occurredAt        DateTime
+  /// Where it came from: rent_invoices, leases, tickets, ... and the row id (with a suffix when one row gives several events).
+  sourceTable       String
+  sourceId          String
+  /// Shown to the user, e.g. "Rent for Nov 2026 paid 3 days late".
+  reason            String
+  recordedByAdminId String?
+  voidedAt          DateTime?
+  voidReason        String?
+  voidedByAppealId  String?
+  createdAt         DateTime      @default(now())
+
+  appeals ScoreAppeal[]
+
+  @@unique([userId, sourceTable, sourceId, category])
+  @@index([userId, occurredAt])
+  @@map("score_events")
+}
+
+/// A computed score, saved when it changes. breakdown holds per-category s, weight sum and counts, plus A, G, P, trend.
+model ScoreSnapshot {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+  role         Role
+  score        Int
+  confidence   Float
+  band         String
+  breakdown    Json
+  modelVersion String
+  computedAt   DateTime @default(now())
+
+  @@index([userId, computedAt])
+  @@index([computedAt])
+  @@map("score_snapshots")
+}
+
+/// A user contests one event. Upheld = the event is voided and the score recomputed.
+model ScoreAppeal {
+  id               String            @id @default(cuid())
+  /// Human number, shown as APL-000123.
+  seq              Int               @unique @default(autoincrement())
+  userId           String
+  user             User              @relation(fields: [userId], references: [id])
+  eventId          String
+  event            ScoreEvent        @relation(fields: [eventId], references: [id])
+  statement        String
+  attachments      String[]
+  status           ScoreAppealStatus @default(OPEN)
+  decidedByAdminId String?
+  decisionNote     String?
+  createdAt        DateTime          @default(now())
+  decidedAt        DateTime?
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@map("score_appeals")
+}
+
+/// A tenant lets the owner of a listing see their score and breakdown for one enquiry. Revocable.
+model ScoreShare {
+  id        String    @id @default(cuid())
+  enquiryId String    @unique
+  enquiry   Enquiry   @relation(fields: [enquiryId], references: [id])
+  tenantId  String
+  ownerId   String
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([ownerId])
+  @@map("score_shares")
 }

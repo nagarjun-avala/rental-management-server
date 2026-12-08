@@ -28,6 +28,7 @@ export async function listingDTO(l: ListingWithRefs, includePrivate = false): Pr
     depositPaise: l.depositPaise,
     maintenancePaise: l.maintenancePaise,
     minLeaseMonths: l.minLeaseMonths,
+    minScore: l.minScore,
     preferredTenants: l.preferredTenants,
     petsAllowed: l.petsAllowed,
     salePricePaise: l.salePricePaise == null ? null : Number(l.salePricePaise),

@@ -113,6 +113,9 @@ export const ADMIN_ACTIONS = [
   "dispute.assign",
   "dispute.resolve",
   "settings.update",
+  "score.appeal.uphold",
+  "score.appeal.reject",
+  "score.serious_event",
 ] as const;
 export type AdminAction = (typeof ADMIN_ACTIONS)[number];
 
@@ -143,6 +146,9 @@ export const MODERATION_LABELS: Record<string, string> = {
   "dispute.assign": "Assigned dispute",
   "dispute.resolve": "Decided dispute",
   "settings.update": "Changed platform settings",
+  "score.appeal.uphold": "Upheld score appeal",
+  "score.appeal.reject": "Rejected score appeal",
+  "score.serious_event": "Recorded serious score event",
   "listing.takedown": "Took down listing",
   "listing.restore": "Restored listing",
   "listing.reports.dismiss": "Dismissed reports",
@@ -181,20 +187,23 @@ export const ADMIN_PERMISSIONS = [
   "disputes.read",
   "disputes.manage",
   "settings.manage",
+  "scores.read",
+  "scores.manage",
+  "scores.serious",
 ] as const;
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
 /** Single source of truth for what each admin role may do. The server enforces it; the console uses it to hide actions. */
 export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   SUPER_ADMIN: ADMIN_PERMISSIONS,
-  TRUST_SAFETY: ["users.read", "users.disable", "users.sessions", "listings.read", "listings.moderate", "audit.read", "disputes.read", "disputes.manage"],
-  SUPPORT: ["users.read", "users.sessions", "listings.read", "payments.read", "disputes.read"],
+  TRUST_SAFETY: ["users.read", "users.disable", "users.sessions", "listings.read", "listings.moderate", "audit.read", "disputes.read", "disputes.manage", "scores.read", "scores.manage"],
+  SUPPORT: ["users.read", "users.sessions", "listings.read", "payments.read", "disputes.read", "scores.read"],
   FINANCE: ["users.read", "listings.read", "audit.read", "payments.read", "payments.manage", "disputes.read", "disputes.manage"],
 };
 export const ADMIN_ROLE_SUMMARY: Record<AdminRole, string> = {
-  SUPER_ADMIN: "Everything, including adding admins, changing roles and platform settings",
-  TRUST_SAFETY: "Disable accounts, moderate listings, decide disputes, read the audit log",
-  SUPPORT: "Look up users, listings, payments and disputes, sign users out of their devices",
+  SUPER_ADMIN: "Everything, including adding admins, changing roles, platform settings and serious score events",
+  TRUST_SAFETY: "Disable accounts, moderate listings, decide disputes and score appeals, read the audit log",
+  SUPPORT: "Look up users, listings, payments, disputes and scores, sign users out of their devices",
   FINANCE: "Payments and ledger: refunds, voiding invoices, running billing, deciding disputes; read the audit log",
 };
 export const adminCan = (role: AdminRole, p: AdminPermission) => ADMIN_ROLE_PERMISSIONS[role].includes(p);

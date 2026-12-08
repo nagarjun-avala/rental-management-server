@@ -16,7 +16,9 @@
     "postinstall": "prisma generate",
     "worker": "tsx --env-file=.env worker.ts",
     "worker:start": "node dist/worker.js",
-    "billing:run": "tsx --env-file=.env scripts/run-billing.ts"
+    "billing:run": "tsx --env-file=.env scripts/run-billing.ts",
+    "scores:backfill": "tsx --env-file=.env scripts/scores-backfill.ts",
+    "scores:backfill:start": "node dist/scripts/scores-backfill.js"
   },
   "keywords": [],
   "author": "",

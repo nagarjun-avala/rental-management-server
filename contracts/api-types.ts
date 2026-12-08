@@ -84,6 +84,10 @@ export interface ListingDTO {
   createdAt: string;
   property: PublicPropertyDTO & Partial<Pick<PropertyDTO, "addressLine1" | "addressLine2" | "ownerId">>;
   owner: { id: string; name: string };
+  /** Phase 4 (rent): optional minimum HomeTrust score for applicants. */
+  minScore: number | null;
+  /** Phase 4, listing detail only: the owner's HomeTrust score (null until computed). */
+  ownerScore?: { score: number; band: string; lowConfidence: boolean } | null;
   /** Owner/admin view only: set when HomeLedger took the listing down. */
   takedown?: { at: string; reason: string } | null;
 }
@@ -103,8 +107,13 @@ export interface EnquiryDTO {
   phone: string | null;
   moveInDate: string | null;
   createdAt: string;
-  listing: { id: string; title: string; kind: ListingKind };
+  listing: { id: string; title: string; kind: ListingKind; minScore?: number | null };
   fromUser: { id: string; name: string; email: string };
+  /** Phase 4: score when the tenant applied, whether it's shared now, and any offer made instead of the minimum. */
+  scoreAtApply: number | null;
+  scoreShared: boolean;
+  offerKind: "HIGHER_DEPOSIT" | "GUARANTOR" | null;
+  offerNote: string | null;
 }
 
 export interface LeaseDTO {

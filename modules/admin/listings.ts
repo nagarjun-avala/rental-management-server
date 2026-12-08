@@ -177,6 +177,11 @@ adminListingsRouter.post("/:id/restore", requirePermission("listings.moderate"),
   if (live) throw conflict("The owner has since created another live listing for this property");
   await prisma.$transaction(async (tx) => {
     await tx.listing.update({ where: { id }, data: { status: "PAUSED", takenDownAt: null, takedownReason: null } });
+    // Phase 4: the takedown no longer counts against the owner's Listing honesty score.
+    await tx.scoreEvent.updateMany({
+      where: { sourceTable: "listings", sourceId: { startsWith: `${id}:takedown:` }, voidedAt: null },
+      data: { voidedAt: new Date(), voidReason: "HomeLedger restored the listing" },
+    });
     await recordAudit(tx, req, { action: "listing.restore", targetType: "listing", targetId: id, targetLabel: l.title, note });
   });
   res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));

@@ -23,6 +23,8 @@ import { moveoutRouter } from "./modules/maintenance/moveout";
 import { ticketsRouter } from "./modules/maintenance/tickets";
 import { vendorsRouter } from "./modules/maintenance/vendors";
 import { notificationsRouter } from "./modules/notifications/routes";
+import { refreshPartiesAfter, resolvers } from "./modules/scores/hooks";
+import { scoresRouter } from "./modules/scores/routes";
 
 export function createApp() {
   const app = express();
@@ -50,6 +52,15 @@ export function createApp() {
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
   });
+  // Phase 4: after a successful change on one of these, refresh the HomeTrust scores of the people involved.
+  app.use("/tickets", refreshPartiesAfter(resolvers.tickets));
+  app.use("/expenses", refreshPartiesAfter(resolvers.expenses));
+  app.use("/leases", refreshPartiesAfter(resolvers.leases));
+  app.use("/invoices", refreshPartiesAfter(resolvers.invoices));
+  app.use("/payments", refreshPartiesAfter(resolvers.payments));
+  app.use("/disputes", refreshPartiesAfter(resolvers.disputes));
+  app.use("/admin/disputes", refreshPartiesAfter(resolvers.disputes));
+  app.use("/admin/listings", refreshPartiesAfter(resolvers.listings));
   app.use("/auth", authRouter);
   app.use("/properties", propertiesRouter);
   app.use("/listings", listingsRouter);
@@ -63,6 +74,7 @@ export function createApp() {
   app.use("/expenses", expensesRouter);
   app.use("/disputes", disputesRouter);
   app.use("/notifications", notificationsRouter);
+  app.use("/scores", scoresRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/payments", paymentsRouter);
   app.use("/payout-account", payoutAccountRouter);

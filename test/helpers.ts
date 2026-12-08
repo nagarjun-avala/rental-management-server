@@ -1,13 +1,16 @@
 import request from "supertest";
 import { createApp } from "../app";
 import { prisma } from "../lib/prisma";
+import { flushScoreRefreshes } from "../modules/scores/hooks";
 
 export const app = createApp();
 export const api = () => request(app);
 
 export async function resetDb() {
+  // Phase 4: let background score refreshes from the last test finish before wiping their rows.
+  await flushScoreRefreshes();
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "notifications", "dispute_events", "disputes", "deposit_settlements", "inspections", "invoice_credits", "repair_credits", "repair_expenses", "ticket_events", "ticket_photos", "tickets", "vendors", "gateway_events", "ledger_entries", "ledger_transactions", "payments", "rent_invoices", "payout_accounts", "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
+    `TRUNCATE "score_shares", "score_appeals", "score_snapshots", "score_events", "notifications", "dispute_events", "disputes", "deposit_settlements", "inspections", "invoice_credits", "repair_credits", "repair_expenses", "ticket_events", "ticket_photos", "tickets", "vendors", "gateway_events", "ledger_entries", "ledger_transactions", "payments", "rent_invoices", "payout_accounts", "admin_audit_log", "admin_sessions", "admins", "listing_reports", "leases", "enquiries", "saved_searches", "listings", "property_photos", "properties", "refresh_tokens", "users" CASCADE`,
   );
   // Platform settings back to defaults (the 30% repair credit cap).
   await prisma.$executeRawUnsafe(`UPDATE "platform_settings" SET "repairCreditCapBps" = 3000, "updatedById" = NULL`);

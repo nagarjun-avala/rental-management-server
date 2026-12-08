@@ -12,6 +12,7 @@ import { adminUsersRouter } from "./users";
 import { adminPaymentsRouter } from "./payments";
 import { adminDisputesRouter, adminTicketsRouter } from "./disputes";
 import { adminSettingsRouter } from "./settings";
+import { adminScoresRouter } from "./scores";
 import { istToday, monthStart, ym } from "../../lib/dates";
 
 /**
@@ -29,6 +30,7 @@ adminRouter.use("/payments", requirePermission("payments.read"), adminPaymentsRo
 adminRouter.use("/disputes", requirePermission("disputes.read"), adminDisputesRouter);
 adminRouter.use("/tickets", requirePermission("disputes.read"), adminTicketsRouter);
 adminRouter.use("/settings", adminSettingsRouter);
+adminRouter.use("/scores", requirePermission("scores.read"), adminScoresRouter);
 
 const DAY = 86_400_000;
 

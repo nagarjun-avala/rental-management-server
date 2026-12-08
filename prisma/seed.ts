@@ -8,6 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { addDays, istToday, monthStart, utcDay } from "../lib/dates";
 import { prisma as appPrisma } from "../lib/prisma";
+import { runScoreRefreshAll } from "../modules/scores/jobs";
 import {
   accrueLateFees,
   billLease,
@@ -60,6 +61,7 @@ async function main() {
   if (await prisma.property.count({ where: { ownerId: owner.id } })) {
     await seedPhase2();
     await seedPhase3();
+    await seedPhase4();
     console.log("Seed data already present.");
     return;
   }
@@ -208,6 +210,7 @@ async function main() {
   });
   await seedPhase2();
   await seedPhase3();
+  await seedPhase4();
   console.log(
     `Seeded. Logins (password "${PASSWORD}"): owner@homeledger.dev (owner app), tenant@homeledger.dev (tenant app), admin@homeledger.dev / trust@ / support@ / finance@ (admin app: super admin, trust and safety, support, finance)`,
   );
@@ -507,4 +510,21 @@ async function seedPhase3() {
     ],
   });
   console.log("Seeded Phase 3: vendors, tickets on the board, a repair bill waiting for review.");
+}
+
+/**
+ * Phase 4 demo: a minimum score on one live rent listing, then the HomeTrust backfill (events from all the
+ * history above, replayed month-ends for the chart, today's scores), and one open appeal on a late-rent event.
+ * Safe to run again (events are unique per source; the appeal is added once).
+ */
+async function seedPhase4() {
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
+  const live = await prisma.listing.findFirst({ where: { kind: "RENT", status: "ACTIVE", property: { ownerId: owner.id }, minScore: null }, orderBy: { createdAt: "asc" } });
+  if (live && !(await prisma.listing.count({ where: { minScore: { not: null } } }))) await prisma.listing.update({ where: { id: live.id }, data: { minScore: 700 } });
+  const r = await runScoreRefreshAll(new Date(), { history: true });
+  if (!(await prisma.scoreAppeal.count())) {
+    const ev = await prisma.scoreEvent.findFirst({ where: { role: "TENANT", voidedAt: null, outcome: { lt: 1 }, category: "PAYMENT_RELIABILITY" }, orderBy: { outcome: "asc" } });
+    if (ev) await prisma.scoreAppeal.create({ data: { userId: ev.userId, eventId: ev.id, statement: "I paid the full amount by UPI on the due date. The bank reference is in the payment note; it only showed up a day later.", attachments: [] } });
+  }
+  console.log(`Seeded Phase 4: HomeTrust scores for ${r.users} users (${r.newEvents} events), a minimum score on one listing, one open appeal.`);
 }
