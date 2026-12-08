@@ -101,6 +101,9 @@ Every request from a frontend carries `X-HomeLedger-App: tenant | owner | admin`
 | `/leases/:id/statement` | Phase 2. Line-by-line what the tenant owes on a lease, with running balance |
 | `/webhooks/razorpay` | Phase 2. Signed Razorpay webhooks: `payment.captured`, `payment.failed`, `transfer.processed`, `transfer.failed`. Raw body, deduplicated by event id |
 | `/admin` | Admin console API: its own auth (`/admin/auth/*`, cookie `hl_rt_admin`), stats, users, listings and reports (takedown, restore, dismiss), admin team, audit log, and (stage 2) payments, ledger, payout accounts, refunds, billing runs. Every action is checked against the admin's role. |
+| `/reviews`, `/users/:id/reviews`, `/users/:id/trust` | Phase 5. Two-way, double-blind ratings after a tenancy or a repair; reporting a review; public rating summary and verification badges |
+| `/kyc`, `/references/:token` | Phase 5. Upload ID, income and ownership documents to private storage (manual admin review); tenant references confirm through a public link |
+| `/leases/:id/agreement`, `/receipts`, `/reports/income` | Phase 5. Rental agreement PDF, monthly rent receipts and the annual HRA statement (tenant), owner income statement for a financial year as JSON, CSV or PDF |
 | `/uploads` | Local storage driver only: stands in for presigned S3 URLs |
 | `/health` | Liveness check |
 
@@ -146,3 +149,11 @@ Tests run `prisma migrate deploy` against `homeledger_test` and truncate tables 
 ## Payments (Phase 2)
 
 How the money works, the ledger accounts and the Razorpay setup are in [docs/phase2.md](../docs/phase2.md).
+
+## Phase 5: reviews, KYC, documents, reports
+
+- Migration `20261208200000_phase5_reviews_kyc_reports`: run `npx prisma migrate deploy`.
+- Reviews open when a lease ends (30 days) or a repair is confirmed (14 days). Each side's review stays sealed until both have rated or the window closes. Stars are public; comments are shown only to the person rated and to people in an active enquiry or lease with them. Admins can hide a comment (`/admin/reviews`); the stars still count.
+- KYC is a manual admin queue (`/admin/kyc`, permissions `kyc.read` / `kyc.manage`). Files live under `kyc/<userId>/` in private storage and open through 5-minute signed links. Aadhaar is stored as the last 4 digits only. `modules/kyc/provider.ts` is the hook for a future DigiLocker or Aadhaar e-KYC provider (`KYC_PROVIDER`); it uses the same decision path as admins.
+- PDFs are made with pdfkit (agreement on lease acceptance, receipts and statements on request). Admin reports write CSVs under `reports/`; schedules run from the worker (`REPORT_CRON`). Email delivery of schedules and reference requests is not wired yet.
+- Worker adds `trust-daily` (`TRUST_CRON`: expire KYC documents, reveal reviews whose window closed) and `report-schedule` (`REPORT_CRON`).

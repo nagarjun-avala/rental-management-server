@@ -77,36 +77,41 @@ enum PhotoStatus {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  email        String    @unique
-  phone        String?
-  name         String
-  passwordHash String
-  role         Role
-  isActive     Boolean   @default(true)
+  id             String    @id @default(cuid())
+  email          String    @unique
+  phone          String?
+  name           String
+  passwordHash   String
+  role           Role
+  isActive       Boolean   @default(true)
   /// Set when an admin disables the account (see admin_audit_log for who and why).
   disabledAt     DateTime?
   disabledReason String?
-  lastLoginAt  DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  refreshTokens  RefreshToken[]
-  properties     Property[]
-  enquiries      Enquiry[]
-  savedSearches  SavedSearch[]
-  leasesAsOwner  Lease[]        @relation("LeaseOwner")
-  leasesAsTenant Lease[]        @relation("LeaseTenant")
-  listingReports ListingReport[] @relation("ReportReporter")
-  payments       Payment[]       @relation("PaymentPayer")
-  payoutAccount  PayoutAccount?
-  ticketsRaised  Ticket[]        @relation("TicketRaisedBy")
-  vendors        Vendor[]
-  expenses       RepairExpense[] @relation("ExpenseTenant")
-  notifications  Notification[]
-  scoreEvents    ScoreEvent[]
-  scoreSnapshots ScoreSnapshot[]
-  scoreAppeals   ScoreAppeal[]
+  refreshTokens   RefreshToken[]
+  properties      Property[]
+  enquiries       Enquiry[]
+  savedSearches   SavedSearch[]
+  leasesAsOwner   Lease[]         @relation("LeaseOwner")
+  leasesAsTenant  Lease[]         @relation("LeaseTenant")
+  listingReports  ListingReport[] @relation("ReportReporter")
+  payments        Payment[]       @relation("PaymentPayer")
+  payoutAccount   PayoutAccount?
+  ticketsRaised   Ticket[]        @relation("TicketRaisedBy")
+  vendors         Vendor[]
+  expenses        RepairExpense[] @relation("ExpenseTenant")
+  notifications   Notification[]
+  scoreEvents     ScoreEvent[]
+  scoreSnapshots  ScoreSnapshot[]
+  scoreAppeals    ScoreAppeal[]
+  reviewsGiven    Review[]        @relation("ReviewRater")
+  reviewsReceived Review[]        @relation("ReviewRatee")
+  kycDocuments    KycDocument[]
+  kycProfile      KycProfile?
+  references      Reference[]
 
   /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
   trustScore      Int?
@@ -137,31 +142,31 @@ model RefreshToken {
 }
 
 model Property {
-  id           String       @id @default(cuid())
-  ownerId      String
-  owner        User         @relation(fields: [ownerId], references: [id])
-  title        String
-  type         PropertyType
-  addressLine1 String
-  addressLine2 String?
-  locality     String
-  city         String
-  state        String
-  pincode      String
-  latitude     Float?
-  longitude    Float?
-  bedrooms     Int
-  bathrooms    Int
-  areaSqft     Int?
-  floor        Int?
-  totalFloors  Int?
-  furnishing   Furnishing
-  amenities    String[]
+  id                 String       @id @default(cuid())
+  ownerId            String
+  owner              User         @relation(fields: [ownerId], references: [id])
+  title              String
+  type               PropertyType
+  addressLine1       String
+  addressLine2       String?
+  locality           String
+  city               String
+  state              String
+  pincode            String
+  latitude           Float?
+  longitude          Float?
+  bedrooms           Int
+  bathrooms          Int
+  areaSqft           Int?
+  floor              Int?
+  totalFloors        Int?
+  furnishing         Furnishing
+  amenities          String[]
   /// Phase 3: owner's override of the platform repair credit cap (basis points of monthly rent per invoice). Null = platform default.
   repairCreditCapBps Int?
-  deletedAt    DateTime?
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  deletedAt          DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
   photos   PropertyPhoto[]
   listings Listing[]
@@ -230,22 +235,22 @@ model Listing {
 
 /// Rent listings: an application/visit request. Sale listings: a simple enquiry (no transaction flow yet).
 model Enquiry {
-  id         String        @id @default(cuid())
-  listingId  String
-  listing    Listing       @relation(fields: [listingId], references: [id])
-  fromUserId String
-  fromUser   User          @relation(fields: [fromUserId], references: [id])
-  message    String
-  phone      String?
-  moveInDate DateTime?     @db.Date
-  status     EnquiryStatus @default(NEW)
+  id           String        @id @default(cuid())
+  listingId    String
+  listing      Listing       @relation(fields: [listingId], references: [id])
+  fromUserId   String
+  fromUser     User          @relation(fields: [fromUserId], references: [id])
+  message      String
+  phone        String?
+  moveInDate   DateTime?     @db.Date
+  status       EnquiryStatus @default(NEW)
   /// Phase 4: the tenant's score when they applied (kept even if they later stop sharing).
   scoreAtApply Int?
   /// Phase 4: what a tenant below the listing's minimum score offers instead: HIGHER_DEPOSIT or GUARANTOR.
   offerKind    String?
   offerNote    String?
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
 
   lease      Lease?
   scoreShare ScoreShare?
@@ -320,6 +325,7 @@ model Lease {
   inspections        Inspection[]
   depositSettlement  DepositSettlement?
   disputes           Dispute[]
+  reviews            Review[]
 
   @@index([ownerId, status])
   @@index([tenantId, status])
@@ -516,23 +522,23 @@ enum PaymentStatus {
 }
 
 model Payment {
-  id               String         @id @default(cuid())
+  id               String          @id @default(cuid())
   invoiceId        String
-  invoice          RentInvoice    @relation(fields: [invoiceId], references: [id])
+  invoice          RentInvoice     @relation(fields: [invoiceId], references: [id])
   leaseId          String
-  lease            Lease          @relation(fields: [leaseId], references: [id])
+  lease            Lease           @relation(fields: [leaseId], references: [id])
   payerId          String
-  payer            User           @relation("PaymentPayer", fields: [payerId], references: [id])
+  payer            User            @relation("PaymentPayer", fields: [payerId], references: [id])
   channel          PaymentChannel
   method           PaymentMethod?
   status           PaymentStatus
   amountPaise      Int
   /// Gateway fee and tax on it, from the gateway (online only).
-  feePaise         Int            @default(0)
+  feePaise         Int             @default(0)
   /// RAZORPAY or MOCK (online only).
   gateway          String?
-  gatewayOrderId   String?        @unique
-  gatewayPaymentId String?        @unique
+  gatewayOrderId   String?         @unique
+  gatewayPaymentId String?         @unique
   /// UPI ref / UTR / cheque number for offline payments.
   reference        String?
   /// Who entered an offline payment (the tenant or the owner).
@@ -543,15 +549,15 @@ model Payment {
   rejectReason     String?
   refundedAt       DateTime?
   refundReason     String?
-  gatewayRefundId  String?        @unique
+  gatewayRefundId  String?         @unique
   /// Razorpay Route: the transfer of this payment to the owner's linked account.
-  transferId       String?        @unique
+  transferId       String?         @unique
   /// Linked account the money was routed to (copied at checkout).
   transferAccount  String?
   transferStatus   TransferStatus?
   settledAt        DateTime?
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   ledgerTransactions LedgerTransaction[]
 
@@ -666,6 +672,7 @@ model GatewayEvent {
   @@index([receivedAt])
   @@map("gateway_events")
 }
+
 // ---------------------------------------------------------------------------
 // Phase 3: tickets, tenant-paid repairs, rent credit, move-out, disputes, notifications
 // ---------------------------------------------------------------------------
@@ -735,6 +742,7 @@ model Ticket {
   photos   TicketPhoto[]
   events   TicketEvent[]
   expenses RepairExpense[]
+  reviews  Review[]
 
   @@index([leaseId, status])
   @@index([status, ackDueAt])
@@ -1143,4 +1151,210 @@ model ScoreShare {
 
   @@index([ownerId])
   @@map("score_shares")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phase 5: reviews, KYC and verification, references, reports
+// ---------------------------------------------------------------------------------------------------------------
+
+enum ReviewKind {
+  TENANCY
+  TICKET
+}
+
+/// A rating one party of a lease gives the other: after the lease ends (TENANCY) or after a ticket is confirmed
+/// (TICKET). Double-blind: visibleAt is set when both sides have rated or the window closes, and only then does the
+/// rating feed HomeTrust. One per rater per lease (per ticket for TICKET).
+model Review {
+  id              String     @id @default(cuid())
+  kind            ReviewKind
+  leaseId         String
+  lease           Lease      @relation(fields: [leaseId], references: [id])
+  /// TICKET reviews only.
+  ticketId        String?
+  ticket          Ticket?    @relation(fields: [ticketId], references: [id])
+  raterId         String
+  rater           User       @relation("ReviewRater", fields: [raterId], references: [id])
+  rateeId         String
+  ratee           User       @relation("ReviewRatee", fields: [rateeId], references: [id])
+  raterRole       Role
+  rating          Int
+  /// Category answers, e.g. {"payments": 5, "care": 4, "conduct": 5} (1-5 each).
+  answers         Json       @default("{}")
+  comment         String?
+  /// Rater's HomeTrust score when they rated: the rating's weight is raterScore / 900.
+  raterScore      Int?
+  windowClosesAt  DateTime
+  submittedAt     DateTime   @default(now())
+  visibleAt       DateTime?
+  hiddenAt        DateTime?
+  hiddenReason    String?
+  hiddenByAdminId String?
+
+  reports ReviewReport[]
+
+  @@index([rateeId, visibleAt])
+  @@index([leaseId])
+  @@index([visibleAt, windowClosesAt])
+  @@map("reviews")
+}
+
+enum ReviewReportStatus {
+  OPEN
+  ACTIONED
+  DISMISSED
+}
+
+/// The person rated thinks a review's comment breaks the rules ("unfair review"). Admins hide it or dismiss.
+model ReviewReport {
+  id           String             @id @default(cuid())
+  reviewId     String
+  review       Review             @relation(fields: [reviewId], references: [id])
+  reporterId   String
+  reason       String
+  status       ReviewReportStatus @default(OPEN)
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime           @default(now())
+
+  @@unique([reviewId, reporterId])
+  @@index([status, createdAt])
+  @@map("review_reports")
+}
+
+enum KycDocType {
+  ID_AADHAAR
+  ID_PAN
+  ID_PASSPORT
+  INCOME_PROOF
+  EMPLOYER_LETTER
+  OWNERSHIP_PROOF
+  POWER_OF_ATTORNEY
+}
+
+enum KycDocStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  REPLACED
+}
+
+/// One uploaded KYC document. Private storage under kyc/<userId>/, only ever shown through short-lived signed URLs.
+/// Aadhaar numbers are never stored in full: last4 only (masked copies are asked for).
+model KycDocument {
+  id                String       @id @default(cuid())
+  /// Human number, shown as KYC-000123.
+  seq               Int          @unique @default(autoincrement())
+  userId            String
+  user              User         @relation(fields: [userId], references: [id])
+  type              KycDocType
+  key               String
+  contentType       String
+  sha256            String
+  status            KycDocStatus @default(PENDING)
+  /// Last 4 characters of the document number (Aadhaar, PAN, passport).
+  last4             String?
+  /// What the user typed (property title for ownership proof, employer, monthly income...) and what a provider read.
+  extracted         Json         @default("{}")
+  /// Who checked it: "manual" (admin queue) or a provider name once one is added (D5.1).
+  verifiedBy        String?
+  reviewedByAdminId String?
+  reviewedAt        DateTime?
+  rejectReason      String?
+  expiresAt         DateTime?
+  createdAt         DateTime     @default(now())
+
+  @@index([status, createdAt])
+  @@index([userId, type])
+  @@map("kyc_documents")
+}
+
+/// Verification summary per user, kept in step when documents are decided.
+model KycProfile {
+  userId              String      @id
+  user                User        @relation(fields: [userId], references: [id])
+  idVerifiedAt        DateTime?
+  idType              KycDocType?
+  incomeVerifiedAt    DateTime?
+  monthlyIncomePaise  Int?
+  ownershipVerifiedAt DateTime?
+  /// Owners: full PAN (it goes on HRA rent receipts and to Razorpay). Shown masked everywhere else.
+  pan                 String?
+  panVerifiedAt       DateTime?
+  legalName           String?
+  updatedAt           DateTime    @updatedAt
+
+  @@map("kyc_profiles")
+}
+
+/// A tenant's reference (previous landlord, employer...). Confirmed by opening a one-time link.
+model Reference {
+  id          String    @id @default(cuid())
+  tenantId    String
+  tenant      User      @relation(fields: [tenantId], references: [id])
+  name        String
+  relation    String
+  phone       String?
+  email       String?
+  /// SHA-256 of the confirmation token (the token itself is only in the link).
+  tokenHash   String    @unique
+  confirmedAt DateTime?
+  declinedAt  DateTime?
+  note        String?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId])
+  @@map("references")
+}
+
+enum ReportRunStatus {
+  QUEUED
+  DONE
+  FAILED
+}
+
+/// One run of an admin report (on demand or scheduled): the CSV lives in storage under reports/.
+model ReportRun {
+  id              String          @id @default(cuid())
+  key             String
+  params          Json            @default("{}")
+  requestedByType String
+  requestedById   String?
+  scheduleId      String?
+  schedule        ReportSchedule? @relation(fields: [scheduleId], references: [id])
+  status          ReportRunStatus @default(QUEUED)
+  fileKey         String?
+  rowCount        Int?
+  error           String?
+  createdAt       DateTime        @default(now())
+  finishedAt      DateTime?
+
+  @@index([key, createdAt])
+  @@map("report_runs")
+}
+
+enum ReportFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+/// A report run on a schedule for a list of recipients (email delivery arrives with notifications; until then the
+/// file is kept in the Reports screen).
+model ReportSchedule {
+  id               String          @id @default(cuid())
+  key              String
+  frequency        ReportFrequency
+  recipients       String[]
+  enabled          Boolean         @default(true)
+  nextRunAt        DateTime
+  lastRunAt        DateTime?
+  createdByAdminId String
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  runs ReportRun[]
+
+  @@map("report_schedules")
 }

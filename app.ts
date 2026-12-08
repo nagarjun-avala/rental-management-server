@@ -25,6 +25,9 @@ import { vendorsRouter } from "./modules/maintenance/vendors";
 import { notificationsRouter } from "./modules/notifications/routes";
 import { refreshPartiesAfter, resolvers } from "./modules/scores/hooks";
 import { scoresRouter } from "./modules/scores/routes";
+import { reviewsRouter, usersRouter } from "./modules/reviews/routes";
+import { kycRouter, referencesRouter } from "./modules/kyc/routes";
+import { agreementRouter, ownerReportsRouter, receiptsRouter } from "./modules/documents/routes";
 
 export function createApp() {
   const app = express();
@@ -75,6 +78,14 @@ export function createApp() {
   app.use("/disputes", disputesRouter);
   app.use("/notifications", notificationsRouter);
   app.use("/scores", scoresRouter);
+  // Phase 5: reviews, KYC and references, agreement, receipts, owner reports.
+  app.use("/reviews", reviewsRouter);
+  app.use("/users", usersRouter);
+  app.use("/kyc", kycRouter);
+  app.use("/references", referencesRouter);
+  app.use("/leases", agreementRouter);
+  app.use("/receipts", receiptsRouter);
+  app.use("/reports", ownerReportsRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/payments", paymentsRouter);
   app.use("/payout-account", payoutAccountRouter);

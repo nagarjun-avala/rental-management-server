@@ -9,6 +9,10 @@ import path from "node:path";
 import { addDays, istToday, monthStart, utcDay } from "../lib/dates";
 import { prisma as appPrisma } from "../lib/prisma";
 import { runScoreRefreshAll } from "../modules/scores/jobs";
+import { generateAgreement } from "../modules/documents/service";
+import { rebuildProfile } from "../modules/kyc/service";
+import { nextRunAt } from "../modules/reports/admin-reports";
+import { footer, header, render } from "../lib/pdf";
 import {
   accrueLateFees,
   billLease,
@@ -62,6 +66,7 @@ async function main() {
     await seedPhase2();
     await seedPhase3();
     await seedPhase4();
+    await seedPhase5();
     console.log("Seed data already present.");
     return;
   }
@@ -211,6 +216,7 @@ async function main() {
   await seedPhase2();
   await seedPhase3();
   await seedPhase4();
+  await seedPhase5();
   console.log(
     `Seeded. Logins (password "${PASSWORD}"): owner@homeledger.dev (owner app), tenant@homeledger.dev (tenant app), admin@homeledger.dev / trust@ / support@ / finance@ (admin app: super admin, trust and safety, support, finance)`,
   );
@@ -527,4 +533,82 @@ async function seedPhase4() {
     if (ev) await prisma.scoreAppeal.create({ data: { userId: ev.userId, eventId: ev.id, statement: "I paid the full amount by UPI on the due date. The bank reference is in the payment note; it only showed up a day later.", attachments: [] } });
   }
   console.log(`Seeded Phase 4: HomeTrust scores for ${r.users} users (${r.newEvents} events), a minimum score on one listing, one open appeal.`);
+}
+
+/**
+ * Phase 5 demo: Priya's earlier tenancy with Ravi ended 5 days ago (Ravi already rated her, sealed until she
+ * rates him), KYC documents waiting in the admin queue (Priya's ID and income, Ravi's PAN and ownership proof),
+ * Asha verified with a confirmed reference, agreement PDFs for current leases, and a weekly report schedule.
+ * Runs once (skips if any KYC document exists). Local storage only for the sample files.
+ */
+async function seedPhase5() {
+  if (await prisma.kycDocument.count()) return;
+  if ((process.env.STORAGE_DRIVER ?? "local") !== "local") return;
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
+  const priya = await prisma.user.findUniqueOrThrow({ where: { email: "tenant@homeledger.dev" } });
+  const asha = await prisma.user.findUnique({ where: { email: "asha@homeledger.dev" } });
+  const admin = await prisma.admin.findUniqueOrThrow({ where: { email: "trust@homeledger.dev" } });
+  const H = 3_600_000;
+  const now = Date.now();
+  const today = istToday();
+
+  // Sample files: a one-page PDF that says what it stands in for.
+  async function sample(userId: string, title: string) {
+    const buf = await render(title, (doc) => {
+      header(doc, title, "Sample document for the HomeLedger demo seed");
+      doc.font("Helvetica").fontSize(12).text("This file stands in for an uploaded KYC document. It is not a real ID.");
+      footer(doc, "Seed data");
+    });
+    const key = `kyc/${userId}/seed-${crypto.randomUUID()}.pdf`;
+    const file = path.resolve(process.env.LOCAL_UPLOAD_DIR ?? ".uploads", key);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, buf);
+    return { key, sha256: crypto.createHash("sha256").update(buf).digest("hex") };
+  }
+  const doc = async (userId: string, type: "ID_AADHAAR" | "ID_PAN" | "INCOME_PROOF" | "OWNERSHIP_PROOF", hoursAgo: number, extra: { last4?: string; extracted?: object; approved?: boolean }) => {
+    const f = await sample(userId, type.replace("_", " "));
+    return prisma.kycDocument.create({
+      data: {
+        userId, type, key: f.key, sha256: f.sha256, contentType: "application/pdf", last4: extra.last4 ?? null, extracted: extra.extracted ?? {},
+        createdAt: new Date(now - hoursAgo * H),
+        ...(extra.approved ? { status: "APPROVED", reviewedAt: new Date(now - (hoursAgo - 2) * H), reviewedByAdminId: admin.id, verifiedBy: "manual" } : {}),
+      },
+    });
+  };
+  await doc(priya.id, "ID_AADHAAR", 26, { last4: "4821" });
+  await doc(priya.id, "INCOME_PROOF", 5, { extracted: { monthlyIncomePaise: 1_40_000_00, employer: "Infosys" } });
+  const prop = await prisma.property.findFirst({ where: { ownerId: owner.id }, orderBy: { createdAt: "asc" } });
+  await doc(owner.id, "ID_PAN", 30, { last4: "234F", extracted: { pan: "ABCPS1234F" } });
+  await doc(owner.id, "OWNERSHIP_PROOF", 3, { extracted: prop ? { propertyId: prop.id, propertyTitle: prop.title, note: "Property tax receipt 2026-27" } : {} });
+  if (asha) {
+    await doc(asha.id, "ID_PAN", 200, { last4: "567K", extracted: { pan: "BXRPR4567K" }, approved: true });
+    await prisma.kycProfile.upsert({ where: { userId: asha.id }, create: { userId: asha.id, legalName: "Asha Rao" }, update: {} });
+    await rebuildProfile(asha.id, prisma as never);
+    await prisma.reference.create({ data: { tenantId: asha.id, name: "Kiran Shetty", relation: "Previous landlord", phone: "+91 98860 12345", tokenHash: crypto.randomBytes(32).toString("hex"), confirmedAt: new Date(now - 150 * H) } });
+  }
+
+  // Priya's earlier tenancy with Ravi, ended 5 days ago.
+  const oldListing = await prisma.listing.findFirst({ where: { kind: "RENT", property: { ownerId: owner.id }, status: { in: ["ARCHIVED", "PAUSED", "ACTIVE"] } }, orderBy: { createdAt: "desc" } });
+  if (oldListing) {
+    const ended = await prisma.lease.create({
+      data: {
+        status: "ENDED", listingId: oldListing.id, propertyId: oldListing.propertyId, ownerId: owner.id, tenantId: priya.id,
+        startDate: utcDay(today.getUTCFullYear() - 1, today.getUTCMonth(), 1), endDate: addDays(today, -5), rentPaise: 28_000_00, depositPaise: 84_000_00,
+        sentAt: new Date(now - 400 * 24 * H), tenantAcceptedAt: new Date(now - 399 * 24 * H), endedAt: new Date(now - 5 * 24 * H), moveOutDate: addDays(today, -5),
+      },
+    });
+    await prisma.review.create({
+      data: {
+        kind: "TENANCY", leaseId: ended.id, raterId: owner.id, rateeId: priya.id, raterRole: "OWNER", rating: 5,
+        answers: { payments: 5, care: 5, conduct: 4 }, comment: "Paid on time every month and left the flat in great shape.", raterScore: owner.trustScore,
+        windowClosesAt: new Date(ended.endedAt!.getTime() + 30 * 24 * H), submittedAt: new Date(now - 2 * 24 * H),
+      },
+    });
+  }
+  // Agreements for leases that are live now.
+  for (const l of await prisma.lease.findMany({ where: { status: { in: ["ACTIVE", "NOTICE"] }, agreementKey: null }, select: { id: true } })) await generateAgreement(l.id);
+  const sup = await prisma.admin.findUniqueOrThrow({ where: { email: "admin@homeledger.dev" } });
+  await prisma.reportSchedule.create({ data: { key: "collections", frequency: "WEEKLY", recipients: ["finance@homeledger.dev"], nextRunAt: nextRunAt("WEEKLY"), createdByAdminId: sup.id } });
+  await runScoreRefreshAll();
+  console.log("Seeded Phase 5: KYC documents in the queue, an ended tenancy to rate, agreement PDFs, a weekly report schedule.");
 }

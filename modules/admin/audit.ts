@@ -7,7 +7,7 @@ type Tx = Prisma.TransactionClient | typeof prisma;
 
 export interface AuditInput {
   action: AdminAction;
-  targetType: "user" | "listing" | "admin" | "payment" | "invoice" | "payout_account" | "billing" | "dispute" | "settings";
+  targetType: "user" | "listing" | "admin" | "payment" | "invoice" | "payout_account" | "billing" | "dispute" | "settings" | "kyc_document" | "review" | "report_schedule" | "report";
   targetId: string;
   targetLabel: string;
   reason?: string | null;

@@ -1,3 +1,4 @@
+import { trustFor } from "../reviews/routes";
 import { effectiveCapBps } from "../maintenance/credit";
 import { Router, type Request } from "express";
 import type { ListingStatus, Prisma } from "../../generated/prisma/client";
@@ -94,6 +95,8 @@ listingsRouter.get("/:id", optionalAuth, async (req, res) => {
   // Phase 4: tenants see the owner's HomeTrust score on the listing (owner scores are about how they let homes).
   const owner = await prisma.user.findUnique({ where: { id: l.property.ownerId }, select: { trustScore: true, trustConfidence: true } });
   dto.ownerScore = owner?.trustScore != null ? { score: owner.trustScore, band: scoreBandOf(owner.trustScore), lowConfidence: (owner.trustConfidence ?? 0) < HTS_MODEL.lowConfidence } : null;
+  // Phase 5: "ID verified owner", "Ownership verified" and the owner's rating.
+  dto.ownerTrust = (await trustFor([l.property.ownerId])).get(l.property.ownerId);
   res.json(dto);
 });
 
@@ -224,5 +227,6 @@ listingsRouter.post("/:id/enquiries", requireAuth, requireRole("TENANT"), async 
 listingsRouter.get("/:id/enquiries", requireAuth, requireRole("OWNER"), async (req, res) => {
   const l = await ownedListing(req, param(req, "id"));
   const rows = await prisma.enquiry.findMany({ where: { listingId: l.id }, include: enquiryInclude, orderBy: { createdAt: "desc" } });
-  res.json({ items: rows.map(enquiryDTO) });
+  const trust = await trustFor(rows.map((r) => r.fromUserId));
+  res.json({ items: rows.map((r) => ({ ...enquiryDTO(r), applicantTrust: trust.get(r.fromUserId) })) });
 });

@@ -19,6 +19,7 @@ import { logger } from "../../lib/logger";
 import { prisma } from "../../lib/prisma";
 import { computeScore, eventImpacts, type EngineEvent, type EngineResult } from "./engine";
 import { syncUserEvents } from "./events";
+import { voidStaleTrustEvents } from "./trust-events";
 
 const DAY = 86_400_000;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -77,7 +78,7 @@ function toDTO(userId: string, role: Role, r: EngineResult, computedAt: Date, ch
         value: Math.round(c.s * 100),
         weightSum: r3(c.weightSum),
         events: c.events,
-        ready: m.readyInPhase <= 4,
+        ready: m.readyInPhase <= 5,
         readyInPhase: m.readyInPhase,
         tip: m.tip,
       };
@@ -114,6 +115,7 @@ export async function refreshUser(userId: string, now = new Date()) {
   if (!user) return null;
   const added = await syncUserEvents(userId, user.role, now);
   await voidUndone(userId);
+  await voidStaleTrustEvents(userId);
   const score = await recomputeUser(userId, now);
   return { added, score };
 }

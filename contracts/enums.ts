@@ -116,6 +116,13 @@ export const ADMIN_ACTIONS = [
   "score.appeal.uphold",
   "score.appeal.reject",
   "score.serious_event",
+  "kyc.approve",
+  "kyc.reject",
+  "review.hide",
+  "review.unhide",
+  "review.reports.dismiss",
+  "report.schedule",
+  "report.run",
 ] as const;
 export type AdminAction = (typeof ADMIN_ACTIONS)[number];
 
@@ -149,6 +156,13 @@ export const MODERATION_LABELS: Record<string, string> = {
   "score.appeal.uphold": "Upheld score appeal",
   "score.appeal.reject": "Rejected score appeal",
   "score.serious_event": "Recorded serious score event",
+  "kyc.approve": "Approved KYC document",
+  "kyc.reject": "Rejected KYC document",
+  "review.hide": "Hid review comment",
+  "review.unhide": "Restored review comment",
+  "review.reports.dismiss": "Dismissed review reports",
+  "report.schedule": "Changed report schedule",
+  "report.run": "Ran report",
   "listing.takedown": "Took down listing",
   "listing.restore": "Restored listing",
   "listing.reports.dismiss": "Dismissed reports",
@@ -190,15 +204,19 @@ export const ADMIN_PERMISSIONS = [
   "scores.read",
   "scores.manage",
   "scores.serious",
+  "kyc.read",
+  "kyc.manage",
+  "reports.read",
+  "reports.manage",
 ] as const;
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
 /** Single source of truth for what each admin role may do. The server enforces it; the console uses it to hide actions. */
 export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   SUPER_ADMIN: ADMIN_PERMISSIONS,
-  TRUST_SAFETY: ["users.read", "users.disable", "users.sessions", "listings.read", "listings.moderate", "audit.read", "disputes.read", "disputes.manage", "scores.read", "scores.manage"],
-  SUPPORT: ["users.read", "users.sessions", "listings.read", "payments.read", "disputes.read", "scores.read"],
-  FINANCE: ["users.read", "listings.read", "audit.read", "payments.read", "payments.manage", "disputes.read", "disputes.manage"],
+  TRUST_SAFETY: ["users.read", "users.disable", "users.sessions", "listings.read", "listings.moderate", "audit.read", "disputes.read", "disputes.manage", "scores.read", "scores.manage", "kyc.read", "kyc.manage", "reports.read"],
+  SUPPORT: ["users.read", "users.sessions", "listings.read", "payments.read", "disputes.read", "scores.read", "kyc.read"],
+  FINANCE: ["users.read", "listings.read", "audit.read", "payments.read", "payments.manage", "disputes.read", "disputes.manage", "reports.read"],
 };
 export const ADMIN_ROLE_SUMMARY: Record<AdminRole, string> = {
   SUPER_ADMIN: "Everything, including adding admins, changing roles, platform settings and serious score events",

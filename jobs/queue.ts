@@ -11,6 +11,10 @@ export const DAILY_JOB = "daily-billing";
 export const SLA_JOB = "ticket-sla";
 /** Phase 4: nightly HomeTrust refresh. */
 export const SCORE_JOB = "score-nightly";
+/** Phase 5: daily reveal of sealed reviews whose window closed, and KYC document expiry. */
+export const TRUST_JOB = "trust-daily";
+/** Phase 5: run scheduled admin reports that are due. */
+export const REPORT_JOB = "report-schedule";
 
 export function redisConnection() {
   const u = new URL(config.REDIS_URL);

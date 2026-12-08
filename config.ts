@@ -38,6 +38,17 @@ const envSchema = z.object({
   SLA_CRON: z.string().default("*/15 * * * *"),
   /** Phase 4: nightly HomeTrust refresh (decay + time-based events), India time. */
   SCORE_CRON: z.string().default("0 2 * * *"),
+  /** Phase 5: daily trust job (reveal sealed reviews, expire KYC documents), India time. */
+  TRUST_CRON: z.string().default("15 1 * * *"),
+  /** Phase 5: how often scheduled admin reports are checked (cron syntax, India time). */
+  REPORT_CRON: z.string().default("5 * * * *"),
+  /** Phase 5: tenant app address, for the reference confirmation links tenants send out. */
+  TENANT_APP_URL: z.string().url().default("http://localhost:3000"),
+  /**
+   * Phase 5 (D5.1, Advaith 2026-12-08): KYC documents are checked by admins in the KYC queue. A provider
+   * (DigiLocker, Aadhaar offline e-KYC, PAN verification API) plugs in behind modules/kyc/provider.ts later.
+   */
+  KYC_PROVIDER: z.enum(["manual"]).default("manual"),
   /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });

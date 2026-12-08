@@ -13,6 +13,9 @@ import { adminPaymentsRouter } from "./payments";
 import { adminDisputesRouter, adminTicketsRouter } from "./disputes";
 import { adminSettingsRouter } from "./settings";
 import { adminScoresRouter } from "./scores";
+import { adminKycRouter } from "./kyc";
+import { adminReportsRouter } from "./reports";
+import { adminReviewsRouter } from "./reviews";
 import { istToday, monthStart, ym } from "../../lib/dates";
 
 /**
@@ -31,6 +34,10 @@ adminRouter.use("/disputes", requirePermission("disputes.read"), adminDisputesRo
 adminRouter.use("/tickets", requirePermission("disputes.read"), adminTicketsRouter);
 adminRouter.use("/settings", adminSettingsRouter);
 adminRouter.use("/scores", requirePermission("scores.read"), adminScoresRouter);
+// Phase 5 (admin stage 5)
+adminRouter.use("/kyc", adminKycRouter);
+adminRouter.use("/reviews", adminReviewsRouter);
+adminRouter.use("/reports", requirePermission("reports.read"), adminReportsRouter);
 
 const DAY = 86_400_000;
 
@@ -77,6 +84,11 @@ adminRouter.get("/stats", async (req, res) => {
       where: { ...openTicket, OR: [{ ackBreachedAt: { not: null } }, { resolveBreachedAt: { not: null } }, { acknowledgedAt: null, ackDueAt: { lt: now } }, { resolveDueAt: { lt: now } }] },
     }),
   ]);
+  const [kycPending, kycOldest, openReviewReports] = await Promise.all([
+    prisma.kycDocument.count({ where: { status: "PENDING" } }),
+    prisma.kycDocument.findFirst({ where: { status: "PENDING" }, orderBy: { createdAt: "asc" }, select: { createdAt: true } }),
+    prisma.reviewReport.count({ where: { status: "OPEN" } }),
+  ]);
   const role = (r: string) => roleCounts.find((c) => c.role === r)?._count._all ?? 0;
   const lease = (s: string) => leaseCounts.find((c) => c.status === s)?._count._all ?? 0;
 
@@ -104,6 +116,8 @@ adminRouter.get("/stats", async (req, res) => {
     rent: { month: ym(thisMonth), collectedPaise: rentAgg._sum.amountPaise ?? 0, payments: rentAgg._count._all, overdueInvoices },
     disputes: { open: openDisputes, unassigned: unassignedDisputes },
     tickets: { open: openTickets, breached: breachedTickets },
+    kyc: { pending: kycPending, oldestWaitingHours: kycOldest ? Math.round((Date.now() - kycOldest.createdAt.getTime()) / 3_600_000) : 0 },
+    reviews: { openReports: openReviewReports },
   };
   res.json(body);
 });

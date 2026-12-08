@@ -88,6 +88,8 @@ export interface ListingDTO {
   minScore: number | null;
   /** Phase 4, listing detail only: the owner's HomeTrust score (null until computed). */
   ownerScore?: { score: number; band: string; lowConfidence: boolean } | null;
+  /** Phase 5, listing detail only: the owner's verification badges and rating summary. */
+  ownerTrust?: { badges: string[]; rating: { average: number | null; count: number } };
   /** Owner/admin view only: set when HomeLedger took the listing down. */
   takedown?: { at: string; reason: string } | null;
 }
@@ -114,6 +116,8 @@ export interface EnquiryDTO {
   scoreShared: boolean;
   offerKind: "HIGHER_DEPOSIT" | "GUARANTOR" | null;
   offerNote: string | null;
+  /** Phase 5, owner lists only: the applicant's verification badges and rating summary. */
+  applicantTrust?: { badges: string[]; rating: { average: number | null; count: number } };
 }
 
 export interface LeaseDTO {
@@ -208,6 +212,9 @@ export interface AdminStatsDTO {
   /** Phase 3: disputes waiting for HomeLedger, and tickets past their response time. */
   disputes: { open: number; unassigned: number };
   tickets: { open: number; breached: number };
+  /** Phase 5: KYC documents waiting, and open review reports. */
+  kyc: { pending: number; oldestWaitingHours: number };
+  reviews: { openReports: number };
 }
 
 export interface AdminUserRowDTO {

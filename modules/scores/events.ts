@@ -11,6 +11,7 @@ import type { Prisma, Role } from "../../generated/prisma/client";
 import { disputeNo, expenseNo, formatINR, ticketNo, type ScoreCategory } from "../../contracts";
 import { addDays, daysBetween, istToday } from "../../lib/dates";
 import { prisma } from "../../lib/prisma";
+import { trustEvents } from "./trust-events";
 
 export interface DerivedEvent {
   userId: string;
@@ -247,8 +248,10 @@ async function ownerEvents(userId: string, now: Date): Promise<DerivedEvent[]> {
   return out;
 }
 
-export function deriveEvents(userId: string, role: Role, now = new Date()) {
-  return role === "TENANT" ? tenantEvents(userId, now) : ownerEvents(userId, now);
+export async function deriveEvents(userId: string, role: Role, now = new Date()) {
+  const base = role === "TENANT" ? await tenantEvents(userId, now) : await ownerEvents(userId, now);
+  // Phase 5: verification, affordability, references, KYC compliance and ratings.
+  return [...base, ...(await trustEvents(userId, role, now))];
 }
 
 /** Writes any events not already recorded. Returns how many were new. */

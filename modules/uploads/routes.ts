@@ -7,7 +7,7 @@ import { localPath, signLocal } from "../../lib/storage";
 /** Local-disk stand-in for S3 presigned URLs. Only mounted when STORAGE_DRIVER=local. */
 export const uploadsRouter = Router();
 
-const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".pdf": "application/pdf" };
+const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".pdf": "application/pdf", ".csv": "text/csv" };
 
 function keyOf(raw: unknown): string {
   return Array.isArray(raw) ? raw.join("/") : String(raw);

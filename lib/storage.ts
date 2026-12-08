@@ -16,12 +16,14 @@ export interface Storage {
   createUploadUrl(key: string, contentType: string, sizeBytes: number): Promise<UploadTarget>;
   publicUrl(key: string): Promise<string>;
   /** Short-lived link for private files (repair bills, inspection and ticket photos): always presigned on S3. */
-  privateUrl(key: string): Promise<string>;
+  privateUrl(key: string, ttlSeconds?: number): Promise<string>;
   /** Returns size in bytes, or null if the object does not exist. */
   head(key: string): Promise<number | null>;
   remove(key: string): Promise<void>;
   /** Reads a whole object (small files only, e.g. a repair bill to hash). Null if it doesn't exist. */
   read(key: string): Promise<Buffer | null>;
+  /** Writes a file the server made itself (agreement PDFs, report CSVs). */
+  write(key: string, body: Buffer, contentType: string): Promise<void>;
 }
 
 const UPLOAD_TTL = 600;
@@ -49,8 +51,8 @@ class S3Storage implements Storage {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
   }
 
-  async privateUrl(key: string): Promise<string> {
-    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
+  async privateUrl(key: string, ttlSeconds = 3600): Promise<string> {
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: ttlSeconds });
   }
 
   async head(key: string): Promise<number | null> {
@@ -74,6 +76,10 @@ class S3Storage implements Storage {
     } catch {
       return null;
     }
+  }
+
+  async write(key: string, body: Buffer, contentType: string): Promise<void> {
+    await this.client.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: key, Body: body, ContentType: contentType }));
   }
 }
 
@@ -101,7 +107,7 @@ class LocalStorage implements Storage {
   async publicUrl(key: string): Promise<string> {
     return `${config.PUBLIC_API_URL}/uploads/${key}`;
   }
-  async privateUrl(key: string): Promise<string> {
+  async privateUrl(key: string, _ttlSeconds?: number): Promise<string> {
     return this.publicUrl(key);
   }
   async head(key: string): Promise<number | null> {
@@ -120,6 +126,11 @@ class LocalStorage implements Storage {
     } catch {
       return null;
     }
+  }
+  async write(key: string, body: Buffer): Promise<void> {
+    const p = localPath(key);
+    await fs.mkdir(path.dirname(p), { recursive: true });
+    await fs.writeFile(p, body);
   }
 }
 

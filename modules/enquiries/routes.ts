@@ -5,6 +5,7 @@ import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { applicantScore } from "../scores/routes";
+import { trustFor } from "../reviews/routes";
 import { enquiryDTO, enquiryInclude } from "./serialize";
 
 export const enquiriesRouter = Router();
@@ -25,7 +26,9 @@ enquiriesRouter.get("/received", requireRole("OWNER"), async (req, res) => {
     include: enquiryInclude,
     orderBy: { createdAt: "desc" },
   });
-  res.json({ items: rows.map(enquiryDTO) });
+  // Phase 5: applicants' verification badges and ratings.
+  const trust = await trustFor(rows.map((r) => r.fromUserId));
+  res.json({ items: rows.map((r) => ({ ...enquiryDTO(r), applicantTrust: trust.get(r.fromUserId) })) });
 });
 
 enquiriesRouter.patch("/:id", requireRole("OWNER"), async (req, res) => {

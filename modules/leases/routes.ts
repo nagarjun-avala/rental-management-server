@@ -10,6 +10,7 @@ import { billLease, voidInvoicesAfter } from "../billing/service";
 import { istToday } from "../../lib/dates";
 import { platformCapBps } from "../maintenance/credit";
 import { applicantScore } from "../scores/routes";
+import { generateAgreement } from "../documents/service";
 import type { LeaseStatementDTO } from "../../contracts";
 
 export const leasesRouter = Router();
@@ -256,6 +257,8 @@ leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
   ]);
   // Phase 2: issue the deposit invoice and any rent already due.
   await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: l.id } }));
+  // Phase 5: the rental agreement PDF both sides can download.
+  await generateAgreement(l.id);
   res.json(out);
 });
 
