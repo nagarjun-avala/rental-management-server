@@ -31,8 +31,8 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run typecheck` | Type-check without emitting |
 | `npm test` | Vitest integration tests against a real Postgres (`homeledger_test`) |
 | `npm run db:push` | `prisma db push`, then `db:safeguards` |
-| `npm run db:safeguards` | Apply `prisma/safeguards.sql` (uses `.env`). Safe to run again |
-| `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render |
+| `npm run db:safeguards` | Apply `prisma/safeguards.sql` (reads `.env` if present). Safe to run again |
+| `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
 | `npm run db:seed` | Load demo data |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
@@ -146,13 +146,19 @@ npm run db:push                         # local: db push + safeguards
 npm run db:safeguards                   # safeguards only
 ```
 
-**On Render:** set the **Pre-Deploy Command** of the web service (Settings, Build & Deploy) to
+Both scripts read `DATABASE_URL` from the environment, or from `.env` when there is one (real environment variables win, so Render's settings are used there).
+
+**On Render (free plan, no pre-deploy command):** set the web service's **Start Command** (Settings, Build & Deploy) to
 
 ```bash
-npx prisma db push && npm run db:safeguards:start
+npx prisma db push && npm run db:safeguards:start && npm start
 ```
 
-It runs after the build, so `dist/scripts/db-safeguards.js` exists, and only needs `pg` (a regular dependency). On a plan without a pre-deploy command, run it once from your machine against the database's **External Database URL** after each schema change:
+so every deploy and restart syncs the schema, applies the safeguards, then starts the API. Both steps are quick and change nothing when the database is already up to date. If `db push` would lose data, or a safeguard can't be applied, the command stops before `npm start`: the deploy fails and the previous version keeps running, and the reason is in the Logs tab.
+
+**On a paid plan:** put `npx prisma db push && npm run db:safeguards:start` in the **Pre-Deploy Command** instead and keep the Start Command as `npm start`.
+
+Either way it runs after the build, so `dist/scripts/db-safeguards.js` exists, and the script only needs `pg` (a regular dependency). To run it by hand from your machine against Render's database, use its **External Database URL**:
 
 ```bash
 DATABASE_URL="postgresql://...render.com/homeledger" npx prisma db push

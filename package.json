@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "db:push": "prisma db push && npm run db:safeguards",
-    "db:safeguards": "tsx --env-file=.env scripts/db-safeguards.ts",
+    "db:safeguards": "tsx scripts/db-safeguards.ts",
     "db:safeguards:start": "node dist/scripts/db-safeguards.js",
     "db:seed": "tsx --env-file=.env prisma/seed.ts",
     "postinstall": "prisma generate",
