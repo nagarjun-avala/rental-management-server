@@ -85,6 +85,7 @@ export const BILLING_LABELS: Record<string, string> = {
   DEPOSIT_DEDUCTION: "Deposit deduction",
   DEPOSIT_CREDIT_SETTLED: "Repair credit returned with deposit",
   DEPOSIT_REFUND: "Deposit refunded",
+  DEPOSIT_TO_RENT: "Rent paid from deposit",
 };
 export const billingLabel = (v: string) => BILLING_LABELS[v] ?? v;
 
@@ -253,8 +254,10 @@ export interface InvoiceDTO {
   monthDays: number;
   issuedAt: string;
   paidAt: string | null;
-  /** Paid on or before the due date (what HomeTrust will count). Null while unpaid. */
+  /** Paid on or before the due date (what HomeTrust will count). Null while unpaid, and for backdated invoices. */
   paidOnTime: boolean | null;
+  /** Rent that fell due before the tenant accepted a backdated lease: due on the acceptance day, no late fees, not scored. */
+  backdated: boolean;
   voidReason: string | null;
   property: { id: string; title: string; locality: string; city: string };
   tenant: { id: string; name: string };

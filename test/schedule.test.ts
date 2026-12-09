@@ -55,6 +55,20 @@ describe("rent schedule", () => {
     expect(plan.every((p) => p.issueOn >= d("2026-01-02"))).toBe(true);
   });
 
+  it("backdated lease: rent that fell due before acceptance is due on the acceptance day and marked backdated", () => {
+    const plan = planInvoices({ ...base, startDate: d("2025-11-01"), acceptedOn: d("2026-01-02") }, 7).filter((p) => p.kind === "RENT");
+    // Nov 5 and Dec 5 were due before acceptance; Jan 5 is after it.
+    expect(plan.slice(0, 3).map((p) => [ymd(p.periodStart), ymd(p.dueDate), p.backdated])).toEqual([
+      ["2025-11-01", "2026-01-02", true],
+      ["2025-12-01", "2026-01-02", true],
+      ["2026-01-01", "2026-01-05", false],
+    ]);
+    // Still billed in full: the owner may be owed it, or records it as paid / voids it.
+    expect(plan[0]!.rentPaise).toBe(30_000_00);
+    // A lease that starts after acceptance has nothing backdated
+    expect(planInvoices(base, 7).some((p) => p.backdated)).toBe(false);
+  });
+
   it("charges late fees per day after the grace period", () => {
     expect(lateFeeFor(d("2026-02-05"), d("2026-02-08"), 3, 100_00)).toBe(0);
     expect(lateFeeFor(d("2026-02-05"), d("2026-02-09"), 3, 100_00)).toBe(100_00);
