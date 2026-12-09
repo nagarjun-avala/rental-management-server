@@ -63,7 +63,8 @@ export async function login(input: LoginInput, app: AppName, userAgent?: string)
   if (!user || !ok) throw unauthorized("Email or password is incorrect");
   if (!user.isActive) throw forbidden("This account is disabled");
   if (!APP_ROLES[app].includes(user.role)) {
-    throw forbidden(`This is a ${user.role.toLowerCase()} account. Sign in from the ${APP_FOR_ROLE[user.role]} app.`);
+    const role = user.role.toLowerCase();
+    throw forbidden(`This is ${/^[aeiou]/.test(role) ? "an" : "a"} ${role} account. Sign in from the ${APP_FOR_ROLE[user.role]} app.`);
   }
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   return issueTokens(user, app, crypto.randomUUID(), userAgent);
