@@ -2,7 +2,8 @@ import "dotenv/config";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
 import { logger } from "./logger";
-import { dbUrlAdvice, describeDbUrl } from "./db-url";
+import { Client } from "pg";
+import { dbUrlAdvice, describeDbUrl, diagnoseDbTimings } from "./db-url";
 
 /*
  * Prisma 7 talks to Postgres through node-postgres (pg.Pool), not its own engine.
@@ -59,32 +60,52 @@ const prisma = new PrismaClient({
 });
 
 /**
- * Opens DB_POOL_MIN connections at boot, logs how long that took and where the database is,
- * and warns about a DATABASE_URL that will make every connection slow. Never throws: the
- * API keeps starting even if the database is briefly unreachable.
+ * Measures the raw network cost of one connection (connect, then the `SELECT 1` round trip),
+ * using plain pg so Prisma's own start-up cost isn't mixed in.
+ */
+async function probeNetwork() {
+  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 20_000 });
+  const t0 = Date.now();
+  await client.connect();
+  const connectMs = Date.now() - t0;
+  try {
+    const trips: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const t = Date.now();
+      await client.query("SELECT 1");
+      trips.push(Date.now() - t);
+    }
+    return { connectMs, rttMs: Math.min(...trips) };
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * Opens DB_POOL_MIN connections at boot so the first page loads reuse them, and logs where the
+ * time goes (network distance, connection handshake, CPU) with a plain-language hint when the
+ * database is slow. Never throws: the API keeps starting even if the database is unreachable.
  */
 async function warmUpDatabase() {
   const info = describeDbUrl(process.env.DATABASE_URL);
   const advice = dbUrlAdvice(info, Boolean(process.env.RENDER));
   if (advice) logger.warn({ component: "db", dbHost: info?.host }, advice);
+  const base = { component: "db", dbHost: info?.host, sslmode: info?.sslmode };
 
-  const count = num(process.env.DB_POOL_MIN, 2);
-  const started = Date.now();
   try {
+    const net = await probeNetwork();
+    const count = num(process.env.DB_POOL_MIN, 2);
+    const cpu0 = process.cpuUsage();
+    const t0 = Date.now();
     await Promise.all(Array.from({ length: count }, () => prisma.$queryRaw`SELECT 1`));
-    const ms = Date.now() - started;
-    const fields = { component: "db", dbHost: info?.host, sslmode: info?.sslmode, connections: count, ms };
-    if (ms > 2_000) {
-      logger.warn(
-        fields,
-        `Opening ${count} database connections took ${ms}ms. A healthy same-region database takes well under a second; ` +
-          "check that DATABASE_URL is the Internal URL of a database in the same region as this service.",
-      );
-    } else {
-      logger.info(fields, `Database ready (${count} connections in ${ms}ms)`);
-    }
+    const cpu = process.cpuUsage(cpu0);
+    const timings = { ...net, prismaMs: Date.now() - t0, prismaCpuMs: Math.round((cpu.user + cpu.system) / 1000) };
+    const hint = diagnoseDbTimings(timings);
+    const fields = { ...base, connections: count, ...timings };
+    if (hint) logger.warn(fields, hint);
+    else logger.info(fields, `Database ready (connect ${timings.connectMs}ms, round trip ${timings.rttMs}ms)`);
   } catch (err) {
-    logger.error({ err, component: "db", dbHost: info?.host, ms: Date.now() - started }, "Database warm-up failed");
+    logger.error({ err, ...base }, "Database warm-up failed");
   }
 }
 
