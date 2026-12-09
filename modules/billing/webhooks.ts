@@ -55,8 +55,14 @@ async function handle(evt: RzpEvent) {
   } else if (evt.event === "transfer.processed" || evt.event === "transfer.failed") {
     const t = evt.payload.transfer?.entity;
     if (!t?.source) return;
-    const p = await prisma.payment.findUnique({ where: { gatewayPaymentId: t.source } });
+    // Transfers set on the order (how we create them) carry source = order_...; a transfer made later
+    // from a payment carries source = pay_.... Match either.
+    const p = t.source.startsWith("order_")
+      ? await prisma.payment.findUnique({ where: { gatewayOrderId: t.source } })
+      : await prisma.payment.findUnique({ where: { gatewayPaymentId: t.source } });
     if (!p) return;
+    // The transfer event can beat payment.captured. Fail so Razorpay retries once the capture is recorded.
+    if (p.status === "CREATED" || p.status === "FAILED") throw new Error(`Transfer ${t.id} arrived before payment ${p.id} was captured`);
     if (evt.event === "transfer.processed") await settle(p, t.id);
     else await transferFailed(p, t.id, t.error?.description ?? "unknown reason");
   }

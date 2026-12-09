@@ -139,6 +139,11 @@ describe("billing and payments", () => {
     });
     const sig = createHmac("sha256", MOCK_SECRET).update(body).digest("hex");
     const send = (s: string) => api().post("/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", s).set("x-razorpay-event-id", "evt_1").send(body);
+    // Razorpay's transfer events for order transfers carry source = order_... (real payload shape).
+    const t = JSON.stringify({ event: "transfer.processed", payload: { transfer: { entity: { id: "trf_1", source: co.body.orderId, recipient: "acc_x", amount: co.body.amountPaise } } } });
+    const sendTransfer = () => api().post("/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", createHmac("sha256", MOCK_SECRET).update(t).digest("hex")).set("x-razorpay-event-id", "evt_2").send(t);
+    // A transfer event that beats payment.captured is refused (500) so Razorpay retries it later.
+    expect((await sendTransfer()).status).toBe(500);
     expect((await send("nope")).status).toBe(400);
     expect((await send(sig)).body).toEqual({ ok: true });
     expect((await send(sig)).body).toEqual({ ok: true, duplicate: true });
@@ -147,8 +152,7 @@ describe("billing and payments", () => {
     expect(after.payments[0]).toMatchObject({ status: "CAPTURED", method: "CARD", gatewayPaymentId: "pay_hook123", transferStatus: "PENDING" });
 
     // transfer.processed settles it to the owner
-    const t = JSON.stringify({ event: "transfer.processed", payload: { transfer: { entity: { id: "trf_1", source: "pay_hook123", recipient: "acc_x", amount: co.body.amountPaise } } } });
-    const r = await api().post("/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", createHmac("sha256", MOCK_SECRET).update(t).digest("hex")).set("x-razorpay-event-id", "evt_2").send(t);
+    const r = await sendTransfer();
     expect(r.status).toBe(200);
     const settled = (await api().get(`/invoices/${inv.id}`).auth(owner.token, { type: "bearer" })).body;
     expect(settled.payments[0].transferStatus).toBe("PROCESSED");
