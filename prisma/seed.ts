@@ -262,7 +262,7 @@ async function seedPhase2() {
     listingTitle: string,
     tenantId: string,
     startMonthsAgo: number,
-    extra: { rentDueDay: number; lateFeePerDayPaise: number },
+    extra: { rentDueDay: number; lateFeePerDayPaise: number; lateFeeCapType?: "NONE" | "PERCENT_OF_RENT" | "FIXED"; lateFeeCapBps?: number },
   ) {
     const listing = await prisma.listing.findFirstOrThrow({
       where: { title: listingTitle },
@@ -390,11 +390,13 @@ async function seedPhase2() {
       );
   }
 
-  // Asha: Baner studio, 2 months in, due on the 1st, ₹100/day late fee. Last month paid; this month overdue,
+  // Asha: Baner studio, 2 months in, due on the 1st, ₹100/day late fee capped at 10% of the month's rent. Last month paid; this month overdue,
   // with ₹10,000 she says she paid by UPI waiting for the owner's confirmation.
   const l2 = await lease("Furnished studio in Baner", asha.id, 2, {
     rentDueDay: 1,
     lateFeePerDayPaise: 100_00,
+    lateFeeCapType: "PERCENT_OF_RENT",
+    lateFeeCapBps: 1000,
   });
   const inv2 = await prisma.rentInvoice.findMany({
     where: { leaseId: l2.id },

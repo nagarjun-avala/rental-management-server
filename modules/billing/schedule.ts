@@ -100,9 +100,13 @@ export function planInvoices(t: ScheduleTerms, leadDays: number): PlannedInvoice
   return out;
 }
 
-/** Late fee owed on `asOf` for an unpaid invoice: per-day fee for each day after the grace period. */
-export function lateFeeFor(dueDate: Date, asOf: Date, graceDays: number, perDayPaise: number): number {
+/**
+ * Late fee owed on `asOf` for an unpaid invoice: per-day fee for each day after the grace period,
+ * never more than `capPaise` (the owner's cap for this invoice; null = no cap).
+ */
+export function lateFeeFor(dueDate: Date, asOf: Date, graceDays: number, perDayPaise: number, capPaise: number | null = null): number {
   if (perDayPaise <= 0) return 0;
   const days = daysBetween(addDays(dueDate, graceDays), asOf);
-  return days > 0 ? days * perDayPaise : 0;
+  const fee = days > 0 ? days * perDayPaise : 0;
+  return capPaise == null ? fee : Math.min(fee, Math.max(0, capPaise));
 }

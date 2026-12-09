@@ -2,6 +2,7 @@ import type {
   EnquiryStatus,
   Furnishing,
   LeaseStatus,
+  LateFeeCapType,
   ListingKind,
   ListingStatus,
   PropertyType,
@@ -138,6 +139,10 @@ export interface LeaseDTO {
   escalationBps: number;
   lateFeeGraceDays: number;
   lateFeePerDayPaise: number;
+  /** Owner's late fee cap per invoice (see lateFeeCapFor / lateFeeTermsText in billing contracts). */
+  lateFeeCapType: LateFeeCapType;
+  lateFeeCapBps: number;
+  lateFeeCapPaise: number;
   /** Repair credit cap in force now: the property's override, else the admins' platform default (Phase 3). */
   repairCreditCapBps: number;
   ackHoursUrgent: number;

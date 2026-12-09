@@ -71,6 +71,13 @@ enum LeaseStatus {
   CANCELLED
 }
 
+/// How the late fee on one rent invoice is capped (set by the owner per lease).
+enum LateFeeCapType {
+  NONE
+  PERCENT_OF_RENT
+  FIXED
+}
+
 enum PhotoStatus {
   PENDING
   READY
@@ -298,6 +305,12 @@ model Lease {
   escalationBps      Int         @default(500)
   lateFeeGraceDays   Int         @default(3)
   lateFeePerDayPaise Int         @default(0)
+  /// Owner's cap on the late fee per invoice: none, a share of that invoice's rent, or a fixed amount.
+  lateFeeCapType     LateFeeCapType @default(NONE)
+  /// PERCENT_OF_RENT: basis points of the invoice's rent, e.g. 1000 = 10%.
+  lateFeeCapBps      Int         @default(0)
+  /// FIXED: most late fee one invoice can carry, in paise.
+  lateFeeCapPaise    Int         @default(0)
   /// Not used for the cap any more (2026-12-08): the cap is the platform setting or the property's override.
   repairCreditCapBps Int         @default(3000)
   /// Phase 3: response promise shown to the tenant, hours to acknowledge an urgent / a normal ticket.
