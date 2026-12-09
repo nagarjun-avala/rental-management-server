@@ -3,6 +3,7 @@ import {
   ENQUIRY_STATUSES,
   FURNISHING,
   LEASE_STATUSES,
+  LATE_FEE_CAP_TYPES,
   LISTING_KINDS,
   LISTING_STATUSES,
   PROPERTY_TYPES,
@@ -182,6 +183,13 @@ export const enquiryInputSchema = z.object({
 export const enquiryStatusSchema = z.object({ status: z.enum(ENQUIRY_STATUSES) });
 
 // ---------- Leases ----------
+/** Checks the late fee cap fields agree with the chosen cap type. Shared by create and draft edits. */
+export function lateFeeCapIssue(v: { lateFeeCapType: string; lateFeeCapBps: number; lateFeeCapPaise: number }): { message: string; path: string[] } | null {
+  if (v.lateFeeCapType === "PERCENT_OF_RENT" && v.lateFeeCapBps < 1) return { message: "Enter the cap as a share of rent, above 0%", path: ["lateFeeCapBps"] };
+  if (v.lateFeeCapType === "FIXED" && v.lateFeeCapPaise < 100) return { message: "Enter a cap of at least ₹1", path: ["lateFeeCapPaise"] };
+  return null;
+}
+
 export const leaseInputSchema = z
   .object({
     listingId: id,
@@ -201,6 +209,12 @@ export const leaseInputSchema = z
     escalationBps: z.number().int().min(0).max(5000).default(500),
     lateFeeGraceDays: z.number().int().min(0).max(30).default(3),
     lateFeePerDayPaise: intPaise.default(0),
+    /** Owner's late fee cap per invoice: none, a share of that invoice's rent, or a fixed amount. */
+    lateFeeCapType: z.enum(LATE_FEE_CAP_TYPES).default("NONE"),
+    /** PERCENT_OF_RENT: basis points of the invoice's rent, 1-10000 (0.01% to 100%). */
+    lateFeeCapBps: z.number().int().min(0).max(10000).default(0),
+    /** FIXED: most late fee one invoice can carry, in paise. */
+    lateFeeCapPaise: intPaise.default(0),
     /** Cap on tenant repair credits per month, basis points of one month's rent (whiteboard: 30%). */
     repairCreditCapBps: z.number().int().min(0).max(10000).default(3000),
     ackHoursUrgent: z.number().int().min(1).max(72).default(4),
@@ -208,7 +222,11 @@ export const leaseInputSchema = z
     depositRefundDays: z.number().int().min(1).max(90).default(30),
     terms: z.string().trim().max(20000).default(""),
   })
-  .refine((v) => v.endDate > v.startDate, { message: "End date must be after start date", path: ["endDate"] });
+  .refine((v) => v.endDate > v.startDate, { message: "End date must be after start date", path: ["endDate"] })
+  .superRefine((v, ctx) => {
+    const issue = lateFeeCapIssue(v);
+    if (issue) ctx.addIssue({ code: "custom", ...issue });
+  });
 export type LeaseInput = z.infer<typeof leaseInputSchema>;
 
 export const leaseNoticeSchema = z.object({

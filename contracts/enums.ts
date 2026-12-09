@@ -26,6 +26,10 @@ export type EnquiryStatus = (typeof ENQUIRY_STATUSES)[number];
 export const LEASE_STATUSES = ["DRAFT", "PENDING_TENANT", "ACTIVE", "NOTICE", "ENDED", "CANCELLED"] as const;
 export type LeaseStatus = (typeof LEASE_STATUSES)[number];
 
+/** How the owner caps the late fee on one rent invoice: no cap, a share of that invoice's rent, or a fixed amount. */
+export const LATE_FEE_CAP_TYPES = ["NONE", "PERCENT_OF_RENT", "FIXED"] as const;
+export type LateFeeCapType = (typeof LATE_FEE_CAP_TYPES)[number];
+
 export const LABELS: Record<string, string> = {
   APARTMENT: "Apartment",
   INDEPENDENT_HOUSE: "Independent house",

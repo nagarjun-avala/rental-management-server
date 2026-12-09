@@ -4,7 +4,7 @@
  * to the double-entry ledger in the same database transaction as the invoice/payment change.
  */
 import { Prisma, type Lease, type Payment, type PaymentMethod, type RentInvoice } from "../../generated/prisma/client";
-import { billingLabel, invoiceNo, type BillingRunResultDTO } from "../../contracts";
+import { billingLabel, invoiceNo, lateFeeCapFor, type BillingRunResultDTO } from "../../contracts";
 import { config } from "../../config";
 import { addDays, istToday, ymd } from "../../lib/dates";
 import { post } from "../../lib/ledger";
@@ -107,11 +107,12 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
 export async function accrueLateFees(asOf = istToday()): Promise<number> {
   const open = await prisma.rentInvoice.findMany({
     where: { kind: "RENT", status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: asOf }, lease: { lateFeePerDayPaise: { gt: 0 } } },
-    include: { lease: { select: { lateFeeGraceDays: true, lateFeePerDayPaise: true } } },
+    include: { lease: { select: { lateFeeGraceDays: true, lateFeePerDayPaise: true, lateFeeCapType: true, lateFeeCapBps: true, lateFeeCapPaise: true } } },
   });
   let changed = 0;
   for (const inv of open) {
-    const target = lateFeeFor(inv.dueDate, asOf, inv.lease.lateFeeGraceDays, inv.lease.lateFeePerDayPaise);
+    const cap = lateFeeCapFor(inv.lease, inv.rentPaise);
+    const target = lateFeeFor(inv.dueDate, asOf, inv.lease.lateFeeGraceDays, inv.lease.lateFeePerDayPaise, cap);
     const delta = target - inv.lateFeePaise;
     if (delta <= 0) continue;
     const done = await prisma.$transaction(async (tx) => {

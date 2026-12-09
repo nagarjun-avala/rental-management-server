@@ -2,7 +2,7 @@
  * Phase 5 documents: the rental agreement PDF (generated when the tenant accepts, stored at leases.agreementKey),
  * monthly rent receipts and the annual rent statement (HRA proof), and the owner's income report.
  */
-import { fyLabel, fyOf, fyRange, HRA_PAN_THRESHOLD_PAISE, type OwnerIncomeReportDTO, type OwnerIncomeRow, type ReceiptDTO, type ReceiptListDTO } from "../../contracts";
+import { fyLabel, fyOf, lateFeeTermsText, fyRange, HRA_PAN_THRESHOLD_PAISE, type OwnerIncomeReportDTO, type OwnerIncomeRow, type ReceiptDTO, type ReceiptListDTO } from "../../contracts";
 import { addDays, daysBetween, istToday, maxDate, minDate } from "../../lib/dates";
 import { logger } from "../../lib/logger";
 import { day, footer, header, render, rows, rs, section, table } from "../../lib/pdf";
@@ -57,7 +57,7 @@ async function agreementPdf(leaseId: string) {
       ["Maintenance", l.maintenancePaise ? `${rs(l.maintenancePaise)} a month` : "Included"],
       ["Security deposit", `${rs(l.depositPaise)}, refundable within ${l.depositRefundDays} days of move-out less agreed deductions`],
       ["Rent due", `Day ${l.rentDueDay} of each month, paid through HomeLedger`],
-      ["Late fee", l.lateFeePerDayPaise ? `${rs(l.lateFeePerDayPaise)} a day after ${l.lateFeeGraceDays} days' grace` : "None"],
+      ["Late fee", lateFeeTermsText(l, rs)],
       ["Yearly increase", l.escalationBps ? `${pct(l.escalationBps)} on each anniversary` : "None"],
     ]);
     section(doc, "5. Repairs");
