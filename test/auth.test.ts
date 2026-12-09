@@ -43,6 +43,10 @@ describe("auth", () => {
     await signup("TENANT", { email: "t@example.com" });
     const wrong = await api().post("/auth/login").set(OWNER).send({ email: "t@example.com", password: "password123" });
     expect(wrong.status).toBe(403);
+    expect(wrong.body.error.message).toBe("This is a tenant account. Sign in from the tenant app.");
+    await signup("OWNER", { email: "o@example.com" });
+    const wrongOwner = await api().post("/auth/login").set(TENANT).send({ email: "o@example.com", password: "password123" });
+    expect(wrongOwner.body.error.message).toBe("This is an owner account. Sign in from the owner app.");
     const ok = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "password123" });
     expect(ok.status).toBe(200);
     const bad = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "nope-nope" });
