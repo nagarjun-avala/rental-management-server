@@ -50,9 +50,10 @@ async function tenantEvents(userId: string, now: Date): Promise<DerivedEvent[]> 
   const role: Role = "TENANT";
   const today = istToday(now);
 
-  // Payment reliability: one event per rent invoice, once paid or 30+ days overdue. VOID invoices don't count.
+  // Payment reliability: one event per rent invoice, once paid or 30+ days overdue. VOID invoices don't count,
+  // nor do backdated ones (rent due before the tenant accepted the lease: history we didn't see).
   const invoices = await prisma.rentInvoice.findMany({
-    where: { kind: "RENT", lease: { tenantId: userId }, OR: [{ status: "PAID" }, { status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: addDays(today, -30) } }] },
+    where: { kind: "RENT", backdated: false, lease: { tenantId: userId }, OR: [{ status: "PAID" }, { status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: addDays(today, -30) } }] },
     select: {
       id: true, dueDate: true, periodStart: true, paidAt: true, totalPaise: true, status: true,
       lease: { select: { lateFeeGraceDays: true } },

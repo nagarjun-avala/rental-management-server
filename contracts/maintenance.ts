@@ -21,7 +21,8 @@ export const ITEM_CONDITIONS = ["GOOD", "FAIR", "DAMAGED", "MISSING"] as const;
 export type ItemCondition = (typeof ITEM_CONDITIONS)[number];
 export const DEPOSIT_STATUSES = ["PROPOSED", "DISPUTED", "AGREED", "REFUNDED"] as const;
 export type DepositStatus = (typeof DEPOSIT_STATUSES)[number];
-export const DEDUCTION_CATEGORIES = ["DAMAGE", "CLEANING", "PAINTING", "UNPAID_BILLS", "MISSING_ITEMS", "OTHER"] as const;
+/** UNPAID_RENT settles the lease's open rent invoices (oldest first) instead of being kept as an extra charge. */
+export const DEDUCTION_CATEGORIES = ["UNPAID_RENT", "DAMAGE", "CLEANING", "PAINTING", "UNPAID_BILLS", "MISSING_ITEMS", "OTHER"] as const;
 export type DeductionCategory = (typeof DEDUCTION_CATEGORIES)[number];
 
 export const DISPUTE_KINDS = ["REPAIR_EXPENSE", "DEPOSIT_DEDUCTION", "TICKET", "RENT_CHARGE"] as const;
@@ -95,6 +96,7 @@ export const MAINTENANCE_LABELS: Record<string, string> = {
   REFUNDED: "Refunded",
   DAMAGE: "Damage",
   CLEANING: "Cleaning",
+  UNPAID_RENT: "Unpaid rent",
   UNPAID_BILLS: "Unpaid utility bills",
   MISSING_ITEMS: "Missing items",
   REPAIR_EXPENSE: "Repair bill",
@@ -117,6 +119,7 @@ export const MAINTENANCE_LABELS: Record<string, string> = {
   DEPOSIT_DEDUCTION_POSTED: "Deposit deduction",
   DEPOSIT_CREDIT_SETTLED: "Repair credit returned with deposit",
   DEPOSIT_REFUND: "Deposit refunded",
+  DEPOSIT_TO_RENT: "Rent paid from deposit",
 };
 export const maintenanceLabel = (v: string) => MAINTENANCE_LABELS[v] ?? v;
 
@@ -385,6 +388,10 @@ export interface DepositSettlementDTO {
   depositUnpaidPaise: number;
   deductions: DepositDeduction[];
   deductionsPaise: number;
+  /** Rent still owed on the lease's open rent invoices (less payments awaiting confirmation): the most "Unpaid rent" deductions can be. */
+  unpaidRentPaise: number;
+  /** Of the agreed deductions, the part that paid open rent invoices (0 until agreed). */
+  rentSettledPaise: number;
   creditsPaise: number;
   refundPaise: number;
   proposedAt: string | null;

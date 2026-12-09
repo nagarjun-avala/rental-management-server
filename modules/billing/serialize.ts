@@ -75,7 +75,7 @@ export function invoiceDto(i: InvoiceRow, today = istToday()): InvoiceDTO {
     .map((p) => p.paidAt!)
     .sort((a, b) => b.getTime() - a.getTime())[0];
   // On time = fully paid by the end of the due date (India time).
-  const paidOnTime = i.status === "PAID" && lastPaid ? daysBetween(i.dueDate, istToday(lastPaid)) <= 0 : null;
+  const paidOnTime = !i.backdated && i.status === "PAID" && lastPaid ? daysBetween(i.dueDate, istToday(lastPaid)) <= 0 : null;
   return {
     id: i.id,
     number: invoiceNo(i.seq),
@@ -102,6 +102,7 @@ export function invoiceDto(i: InvoiceRow, today = istToday()): InvoiceDTO {
     issuedAt: i.issuedAt.toISOString(),
     paidAt: iso(i.paidAt),
     paidOnTime,
+    backdated: i.backdated,
     voidReason: i.voidReason,
     property: i.lease.property,
     tenant: i.lease.tenant,

@@ -5,7 +5,11 @@
  * disputes; on agreement unused repair credit is added and deductions are posted; the owner pays the refund
  * (outside the app) and records it. Due `depositRefundDays` after move-out, flagged when late.
  *
+ * "Unpaid rent" deductions are not an extra charge: they pay the lease's open rent invoices, oldest first,
+ * so the tenant isn't billed twice for the same month.
+ *
  * Ledger: deduction  Dr DEPOSIT_HELD / Cr OWNER_DEDUCTIONS
+ *         rent       Dr DEPOSIT_HELD / Cr TENANT_RECEIVABLE (per invoice; the rent was already OWNER_RENT when issued)
  *         credit     Dr REPAIR_CREDIT / Cr DEPOSIT_HELD
  *         refund     Dr DEPOSIT_HELD / Cr OWNER_RECEIVED (the owner paid it back out of what they received)
  */
@@ -16,6 +20,7 @@ import {
   depositRefundedSchema,
   formatINR,
   INSPECTION_KINDS,
+  invoiceNo,
   inspectionInputSchema,
   inspectionPhotoRequestSchema,
   maintenanceLabel,
@@ -28,11 +33,13 @@ import { addDays, istToday, ymd } from "../../lib/dates";
 import { badRequest, conflict, forbidden } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { post } from "../../lib/ledger";
+import { applyToInvoice } from "../billing/service";
+import { queueScoreRefresh } from "../scores/hooks";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth } from "../../middleware/auth";
-import { leaseCreditSummary, remainingCredit, settleRemainingCredits } from "./credit";
+import { leaseCreditSummary, lockLease, remainingCredit, settleRemainingCredits } from "./credit";
 import { leaseForParty, newKey } from "./shared";
 
 type Tx = Prisma.TransactionClient;
@@ -126,6 +133,23 @@ async function depositPaid(leaseId: string) {
   return { paid: inv.reduce((s, i) => s + i.paidPaise, 0), unpaid: inv.reduce((s, i) => s + Math.max(0, i.totalPaise - i.paidPaise), 0) };
 }
 
+/**
+ * Open rent invoices, oldest due first, with what the deposit may still pay on each: outstanding less
+ * payments awaiting the owner's confirmation (so confirming one later can't overpay the invoice).
+ */
+async function openRent(db: Tx | typeof prisma, leaseId: string) {
+  const inv = await db.rentInvoice.findMany({
+    where: { leaseId, kind: "RENT", status: { in: ["ISSUED", "PARTLY_PAID"] } },
+    orderBy: [{ dueDate: "asc" }, { seq: "asc" }],
+    include: { payments: { where: { status: { in: ["PENDING_CONFIRMATION", "CREATED"] } }, select: { amountPaise: true } } },
+  });
+  return inv
+    .map((i) => ({ invoice: i, payable: Math.max(0, i.totalPaise - i.paidPaise - i.payments.reduce((s, p) => s + p.amountPaise, 0)) }))
+    .filter((x) => x.payable > 0);
+}
+const unpaidRent = async (leaseId: string) => (await openRent(prisma, leaseId)).reduce((s, x) => s + x.payable, 0);
+const rentAsked = (deductions: unknown) => ((deductions ?? []) as DepositDeduction[]).filter((d) => d.category === "UNPAID_RENT").reduce((s, d) => s + d.amountPaise, 0);
+
 const lastDay = (l: { moveOutDate: Date | null; endedAt: Date | null; endDate: Date }) => l.moveOutDate ?? (l.endedAt ? istToday(l.endedAt) : l.endDate);
 
 async function depositDto(leaseId: string, isOwner: boolean): Promise<DepositSettlementDTO> {
@@ -144,6 +168,8 @@ async function depositDto(leaseId: string, isOwner: boolean): Promise<DepositSet
     depositUnpaidPaise: unpaid,
     deductions: (s?.deductions ?? []) as unknown as DepositDeduction[],
     deductionsPaise,
+    unpaidRentPaise: await unpaidRent(leaseId),
+    rentSettledPaise: s?.rentSettledPaise ?? 0,
     creditsPaise: credits,
     refundPaise: s && (s.status === "AGREED" || s.status === "REFUNDED") ? s.refundPaise : Math.max(0, (s?.depositPaise ?? paid) - deductionsPaise + credits),
     proposedAt: s?.proposedAt.toISOString() ?? null,
@@ -173,6 +199,11 @@ moveoutRouter.post("/:id/deposit/propose", async (req, res) => {
   const credits = await remainingCredit(lease.id);
   const total = deductions.reduce((s, d) => s + d.amountPaise, 0);
   if (total > paid + credits) throw badRequest(`Deductions can't be more than the deposit paid plus repair credit (${formatINR(paid + credits)})`);
+  const rent = rentAsked(deductions);
+  if (rent > 0) {
+    const owed = await unpaidRent(lease.id);
+    if (rent > owed) throw badRequest(owed ? `Unpaid rent deductions can't be more than the rent still owed (${formatINR(owed)})` : "There's no unpaid rent on this lease");
+  }
   const full = await prisma.lease.findUniqueOrThrow({ where: { id: lease.id } });
   const data = {
     depositPaise: paid,
@@ -204,23 +235,53 @@ moveoutRouter.post("/:id/deposit/propose", async (req, res) => {
 /**
  * Fixes the settlement: unused repair credit is settled into the refund and deductions are posted.
  * `deductionsPaise` may be lower than proposed (an admin decision).
+ *
+ * "Unpaid rent" deductions pay the open rent invoices first (oldest first), up to what is still owed now.
+ * If the tenant paid some of that rent since the proposal, that part is dropped and goes back in the refund.
+ * Whatever is left of the deductions is kept by the owner (OWNER_DEDUCTIONS).
  */
 export async function agreeSettlement(tx: Tx, settlementId: string, deductionsPaise: number, by: "TENANT" | "ADMIN") {
   const s = await tx.depositSettlement.findUniqueOrThrow({ where: { id: settlementId } });
+  await lockLease(tx, s.leaseId); // no rent payment lands on these invoices while the deposit pays them
   const credits = await settleRemainingCredits(tx, s.leaseId, s.id);
-  const kept = Math.min(deductionsPaise, s.depositPaise + credits);
+  let kept = Math.min(deductionsPaise, s.depositPaise + credits);
+  const rentWanted = Math.min(rentAsked(s.deductions), kept);
+  let rentLeft = rentWanted;
+  const paidFromDeposit: { invoice: { id: string; seq: number }; amount: number }[] = [];
+  for (const { invoice, payable } of await openRent(tx, s.leaseId)) {
+    if (rentLeft <= 0) break;
+    const amount = Math.min(payable, rentLeft);
+    paidFromDeposit.push({ invoice, amount });
+    rentLeft -= amount;
+  }
+  const rentSettled = rentWanted - rentLeft;
+  kept -= rentLeft; // rent already paid since the proposal isn't taken from the deposit
   const r = await tx.depositSettlement.updateMany({
     where: { id: s.id, status: { in: ["PROPOSED", "DISPUTED"] } },
-    data: { status: "AGREED", agreedAt: new Date(), agreedBy: by, deductionsPaise: kept, creditsPaise: credits, refundPaise: s.depositPaise - kept + credits },
+    data: { status: "AGREED", agreedAt: new Date(), agreedBy: by, deductionsPaise: kept, rentSettledPaise: rentSettled, creditsPaise: credits, refundPaise: s.depositPaise - kept + credits },
   });
   if (!r.count) throw conflict("This settlement changed. Refresh and try again.");
+  const now = new Date();
+  for (const { invoice, amount } of paidFromDeposit) {
+    await applyToInvoice(tx, invoice.id, amount, now);
+    await post(tx, {
+      idemKey: `deposit:${s.id}:rent:${invoice.id}`,
+      kind: "DEPOSIT_TO_RENT",
+      leaseId: s.leaseId,
+      invoiceId: invoice.id,
+      memo: `Unpaid rent paid from the deposit · ${invoiceNo(invoice.seq)}`,
+      occurredAt: now,
+      lines: [["DEPOSIT_HELD", amount], ["TENANT_RECEIVABLE", -amount]],
+    });
+  }
   await post(tx, {
     idemKey: `deposit:${s.id}:deductions`,
     kind: "DEPOSIT_DEDUCTION",
     leaseId: s.leaseId,
     memo: "Deposit deductions agreed at move-out",
-    lines: [["DEPOSIT_HELD", kept], ["OWNER_DEDUCTIONS", -kept]],
+    lines: [["DEPOSIT_HELD", kept - rentSettled], ["OWNER_DEDUCTIONS", -(kept - rentSettled)]],
   });
+  return { tenantId: paidFromDeposit.length ? (await tx.lease.findUniqueOrThrow({ where: { id: s.leaseId }, select: { tenantId: true } })).tenantId : null };
 }
 
 moveoutRouter.post("/:id/deposit/accept", async (req, res) => {
@@ -228,7 +289,8 @@ moveoutRouter.post("/:id/deposit/accept", async (req, res) => {
   if (!isTenant) throw forbidden("Only the tenant accepts the settlement");
   const s = await prisma.depositSettlement.findUnique({ where: { leaseId: lease.id } });
   if (!s || s.status !== "PROPOSED") throw conflict("There's no proposed settlement to accept");
-  await prisma.$transaction((tx) => agreeSettlement(tx, s.id, s.deductionsPaise, "TENANT"));
+  const agreed = await prisma.$transaction((tx) => agreeSettlement(tx, s.id, s.deductionsPaise, "TENANT"));
+  if (agreed.tenantId) queueScoreRefresh(agreed.tenantId); // rent invoices just got paid
   const out = await depositDto(lease.id, false);
   await notify({ userId: lease.ownerId, type: "deposit.agreed", title: `${lease.tenant.name} accepted the deposit settlement`, body: `Refund ${formatINR(out.refundPaise)} by ${out.dueBy}.`, link: `/leases/${lease.id}` });
   res.json(out);

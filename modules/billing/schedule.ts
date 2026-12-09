@@ -8,6 +8,9 @@
  *   Maintenance does not escalate.
  * - Invoices are issued `leadDays` before they are due (never before the tenant accepted).
  * - A one-off DEPOSIT invoice is due on the start date (or acceptance, if later).
+ * - Backdated leases: a month whose rent fell due before the tenant accepted is still billed (the owner may be
+ *   owed it, or records that it was paid / voids it), but it is due on the acceptance day and marked `backdated`:
+ *   no late fees and no HomeTrust score event for it. The tenant can't have been late on a lease they hadn't agreed to.
  */
 import { addDays, addMonths, daysBetween, daysInMonth, fullYears, maxDate, minDate, monthEnd, monthStart, utcDay } from "../../lib/dates";
 
@@ -35,6 +38,8 @@ export interface PlannedInvoice {
   depositPaise: number;
   billedDays: number;
   monthDays: number;
+  /** RENT whose scheduled due date was before acceptance (see above). */
+  backdated: boolean;
 }
 
 const toRupee = (paise: number) => Math.round(paise / 100) * 100;
@@ -72,6 +77,7 @@ export function planInvoices(t: ScheduleTerms, leadDays: number): PlannedInvoice
       depositPaise: t.depositPaise,
       billedDays: 1,
       monthDays: 1,
+      backdated: false,
     });
   }
 
@@ -83,6 +89,8 @@ export function planInvoices(t: ScheduleTerms, leadDays: number): PlannedInvoice
     let due = utcDay(m.getUTCFullYear(), m.getUTCMonth(), t.rentDueDay);
     if (due < periodStart) due = periodStart;
     if (due > periodEnd) due = periodEnd;
+    const backdated = due < t.acceptedOn;
+    if (backdated) due = t.acceptedOn;
     const issueOn = maxDate(addDays(due, -leadDays), t.acceptedOn);
     out.push({
       kind: "RENT",
@@ -95,6 +103,7 @@ export function planInvoices(t: ScheduleTerms, leadDays: number): PlannedInvoice
       depositPaise: 0,
       billedDays,
       monthDays,
+      backdated,
     });
   }
   return out;
