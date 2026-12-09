@@ -19,7 +19,7 @@ export interface GatewayPayment {
 }
 
 export interface Gateway {
-  name: "RAZORPAY" | "MOCK";
+  name: "RAZORPAY" | "MOCK" | "NONE";
   /** Public key id for Checkout (null for mock). */
   keyId: string | null;
   /**
@@ -175,8 +175,24 @@ export function convenienceFee(amountPaise: number) {
 /** Mock only: Route's 0.25% + 18% GST on a transfer, so the mock ledger looks like Razorpay's. */
 export const mockTransferFee = (amountPaise: number) => Math.round(amountPaise * 0.00295);
 
+// ---------- None ----------
+/** PAYMENT_GATEWAY=none: no online checkout. Tenants pay owners directly and owners confirm. */
+function none(): Gateway {
+  const off = () => Promise.reject(new Error("Online payments are turned off (PAYMENT_GATEWAY=none)"));
+  return {
+    name: "NONE",
+    keyId: null,
+    createOrder: off,
+    verifyCheckout: () => false,
+    verifyWebhook: () => false,
+    fetchPayment: off,
+    refund: off,
+    reverseTransfer: off,
+  };
+}
+
 let instance: Gateway | null = null;
 export function gateway(): Gateway {
-  instance ??= config.PAYMENT_GATEWAY === "razorpay" ? razorpay() : mock();
+  instance ??= config.PAYMENT_GATEWAY === "razorpay" ? razorpay() : config.PAYMENT_GATEWAY === "none" ? none() : mock();
   return instance;
 }

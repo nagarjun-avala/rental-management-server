@@ -88,6 +88,8 @@ model User {
   disabledAt     DateTime?
   disabledReason String?
   lastLoginAt    DateTime?
+  /// Owners: UPI ID (VPA) tenants pay rent to directly. Tenants then report the UTR and the owner confirms.
+  rentUpiId      String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -546,6 +548,11 @@ model Payment {
   gatewayPaymentId String?         @unique
   /// UPI ref / UTR / cheque number for offline payments.
   reference        String?
+  /// Offline payments: proof the tenant uploaded (UPI receipt screenshot, bank slip...), private storage key.
+  proofKey         String?
+  proofContentType String?
+  /// SHA-256 of the proof file, so the same screenshot can't back two payments.
+  proofSha256      String?
   /// Who entered an offline payment (the tenant or the owner).
   recordedById     String?
   paidAt           DateTime?

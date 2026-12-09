@@ -41,6 +41,15 @@ async function activeLease(over: Record<string, unknown> = {}) {
 const linkPayout = (token: string) =>
   api().put("/payout-account").auth(token, { type: "bearer" }).send({ beneficiaryName: "Meera Iyer", accountNumber: "123456789012", confirmAccountNumber: "123456789012", ifsc: "hdfc0001234" });
 
+/** Uploads a payment proof through the local storage driver; returns its key. */
+async function uploadProof(token: string, invoiceId: string, text = `receipt-${Math.random()}`) {
+  const up = await api().post(`/invoices/${invoiceId}/proof-upload-url`).auth(token, { type: "bearer" }).send({ contentType: "image/png", sizeBytes: text.length });
+  expect(up.status).toBe(201);
+  const u = new URL(up.body.upload.url);
+  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/png").send(Buffer.from(text))).status).toBe(200);
+  return up.body.key as string;
+}
+
 async function ledgerBalanced() {
   const all = await prisma.ledgerEntry.aggregate({ _sum: { amountPaise: true } });
   expect(all._sum.amountPaise ?? 0).toBe(0);
@@ -176,9 +185,24 @@ describe("billing and payments", () => {
     expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: rent.totalPaise + 1, method: "UPI", paidOn: day(0) })).status).toBe(400);
     expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 100_00, method: "UPI", paidOn: day(2) })).status).toBe(400);
 
-    const rep = await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 10_000_00, method: "UPI", reference: "UPI123", paidOn: day(0) });
+    // A tenant's UPI report needs the 12-digit UTR and a receipt
+    expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 10_000_00, method: "UPI", reference: "UPI123", paidOn: day(0) })).status).toBe(400);
+    expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 10_000_00, method: "UPI", reference: "412345678900", paidOn: day(0) })).status).toBe(400);
+    const proofKey = await uploadProof(tenant.token, rent.id, "same-receipt");
+    const rep = await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 10_000_00, method: "UPI", reference: "412345678900", paidOn: day(0), proofKey });
     expect(rep.status).toBe(201);
-    expect(rep.body.payment).toMatchObject({ status: "PENDING_CONFIRMATION", recordedBy: "TENANT" });
+    expect(rep.body.payment).toMatchObject({ status: "PENDING_CONFIRMATION", recordedBy: "TENANT", hasProof: true });
+    // Owner (and tenant) can open the proof; a stranger can't
+    const proof = await api().get(`/payments/${rep.body.payment.id}/proof`).auth(owner.token, { type: "bearer" });
+    expect(proof.status).toBe(200);
+    expect(proof.body).toMatchObject({ contentType: "image/png" });
+    const pu = new URL(proof.body.url);
+    expect((await api().get(pu.pathname + pu.search)).text ?? "").toBeDefined();
+    const stranger = await signup("OWNER");
+    expect((await api().get(`/payments/${rep.body.payment.id}/proof`).auth(stranger.token, { type: "bearer" })).status).toBe(404);
+    // The same receipt can't back a second payment
+    const sameKey = await uploadProof(tenant.token, rent.id, "same-receipt");
+    expect((await api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise: 1_000_00, method: "UPI", reference: "412345678999", paidOn: day(0), proofKey: sameKey })).status).toBe(409);
     expect(rep.body.invoice).toMatchObject({ paidPaise: 0, pendingPaise: 10_000_00 });
     // Tenant can't confirm their own report
     expect((await api().post(`/payments/${rep.body.payment.id}/confirm`).auth(tenant.token, { type: "bearer" })).status).toBe(403);
@@ -194,6 +218,37 @@ describe("billing and payments", () => {
     const own = await api().post(`/invoices/${rent.id}/offline`).auth(owner.token, { type: "bearer" }).send({ amountPaise: rest, method: "BANK_TRANSFER", paidOn: day(0) });
     expect(own.body.payment).toMatchObject({ status: "CONFIRMED", recordedBy: "OWNER" });
     expect(own.body.invoice.status).toBe("PAID");
+    await ledgerBalanced();
+  });
+
+  it("owner takes rent by UPI: tenant sees the UPI ID, reports the UTR once, owner confirms", async () => {
+    const { tenant, owner } = await activeLease();
+    const rentOf = async () => (await api().get("/invoices?filter=OPEN").auth(tenant.token, { type: "bearer" })).body.items.find((i: { kind: string }) => i.kind === "RENT");
+    expect((await rentOf()).upi).toBeNull();
+
+    // Only owners set it; bad UPI IDs are refused
+    expect((await api().put("/payout-account/upi").auth(tenant.token, { type: "bearer" }).send({ upiId: "asha@okaxis" })).status).toBe(403);
+    expect((await api().put("/payout-account/upi").auth(owner.token, { type: "bearer" }).send({ upiId: "not-a-upi-id" })).status).toBe(400);
+    const set = await api().put("/payout-account/upi").auth(owner.token, { type: "bearer" }).send({ upiId: " Meera.Iyer@OKHDFCBANK " });
+    expect(set.status).toBe(200);
+    expect(set.body).toEqual({ upiId: "meera.iyer@okhdfcbank" });
+    expect((await api().get("/payout-account/upi").auth(owner.token, { type: "bearer" })).body).toEqual({ upiId: "meera.iyer@okhdfcbank" });
+
+    const rent = await rentOf();
+    expect(rent.upi).toEqual({ payeeId: "meera.iyer@okhdfcbank", payeeName: owner.user.name });
+
+    const report = async (utr: string, amountPaise = 10_000_00) =>
+      api().post(`/invoices/${rent.id}/offline`).auth(tenant.token, { type: "bearer" }).send({ amountPaise, method: "UPI", reference: utr, paidOn: day(0), proofKey: await uploadProof(tenant.token, rent.id) });
+    const r1 = await report("412345678901");
+    expect(r1.status).toBe(201);
+    // The same UTR can't be reported twice
+    expect((await report("412345678901", 5_000_00)).status).toBe(409);
+    const conf = await api().post(`/payments/${r1.body.payment.id}/confirm`).auth(owner.token, { type: "bearer" });
+    expect(conf.body).toMatchObject({ status: "PARTLY_PAID", paidPaise: 10_000_00 });
+
+    // Removing the UPI ID hides it from the tenant
+    await api().put("/payout-account/upi").auth(owner.token, { type: "bearer" }).send({ upiId: null });
+    expect((await rentOf()).upi).toBeNull();
     await ledgerBalanced();
   });
 

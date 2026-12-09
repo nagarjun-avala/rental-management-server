@@ -5,6 +5,7 @@
  *   /payout-account    owner's Razorpay Route linked account
  *   /leases/:id/statement  is in leases/routes.ts
  */
+import crypto from "node:crypto";
 import { Router, type Request } from "express";
 import { Prisma } from "../../generated/prisma/client";
 import {
@@ -13,23 +14,34 @@ import {
   mockCompleteSchema,
   offlinePaymentSchema,
   payoutAccountInputSchema,
+  PROOF_REQUIRED_METHODS,
+  proofUploadRequestSchema,
   rejectPaymentSchema,
+  rentUpiInputSchema,
+  UTR_RE,
   verifyCheckoutSchema,
   voidInvoiceSchema,
   type CheckoutDTO,
   type InvoiceFilter,
   type OwnerRentSummaryDTO,
+  type RentUpiDTO,
 } from "../../contracts";
 import { config } from "../../config";
 import { addMonths, istToday, monthStart, ym } from "../../lib/dates";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { storage } from "../../lib/storage";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { convenienceFee, gateway, mockCheckout } from "./gateway";
 import { confirmOffline, markFailed, voidInvoice } from "./service";
 import { invoiceDto, invoiceInclude, payoutAccountDto, paymentDto } from "./serialize";
 import { finishCheckout } from "./webhooks";
+
+function proofKeyFor(leaseId: string, contentType: string) {
+  const ext = contentType === "application/pdf" ? "pdf" : contentType.split("/")[1]!.replace("jpeg", "jpg");
+  return `proofs/${leaseId}/${crypto.randomUUID()}.${ext}`;
+}
 
 export const invoicesRouter = Router();
 export const paymentsRouter = Router();
@@ -148,6 +160,7 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
   }
   const user = await prisma.user.findUniqueOrThrow({ where: { id: me.sub } });
   const g = gateway();
+  if (g.name === "NONE") throw conflict("Online card payments aren't available. Pay your owner by UPI or directly, then record the payment here.");
   const number = invoiceNo(inv.seq);
   const description = inv.kind === "DEPOSIT" ? `Security deposit, ${inv.lease.property.title}` : `Rent for ${inv.periodStart.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })}, ${inv.lease.property.title}`;
 
@@ -203,6 +216,15 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
   res.status(201).json(out);
 });
 
+/** Presigned upload for a payment proof (UPI receipt screenshot, bank slip). Private storage, scoped to the lease. */
+invoicesRouter.post("/:id/proof-upload-url", async (req, res) => {
+  const { inv, isOwner, isTenant } = await loadInvoice(req);
+  if (!isOwner && !isTenant) throw forbidden();
+  const input = parse(proofUploadRequestSchema, req.body);
+  const key = proofKeyFor(inv.leaseId, input.contentType);
+  res.status(201).json({ key, upload: await storage.createUploadUrl(key, input.contentType, input.sizeBytes) });
+});
+
 /** Tenant reports, or owner records, money paid outside the app. Owner records are confirmed at once. */
 invoicesRouter.post("/:id/offline", async (req, res) => {
   const { inv, isOwner, isTenant, me } = await loadInvoice(req);
@@ -213,6 +235,29 @@ invoicesRouter.post("/:id/offline", async (req, res) => {
   const pending = inv.payments.filter((p) => p.status === "PENDING_CONFIRMATION").reduce((s, p) => s + p.amountPaise, 0);
   const room = inv.totalPaise - inv.paidPaise - (isTenant ? pending : 0);
   if (input.amountPaise > room) throw badRequest(`That's more than the ${room <= 0 ? "nothing" : `₹${(room / 100).toLocaleString("en-IN")}`} left to pay on this invoice`);
+  if (isTenant && input.method === "UPI" && !(input.reference && UTR_RE.test(input.reference))) {
+    throw badRequest("Enter the 12-digit UPI reference (UTR) from your UPI app's payment details");
+  }
+  if (isTenant && (PROOF_REQUIRED_METHODS as readonly string[]).includes(input.method) && !input.proofKey) {
+    throw badRequest("Attach a screenshot or PDF of the payment receipt");
+  }
+  let proof: { proofKey: string; proofContentType: string; proofSha256: string } | null = null;
+  if (input.proofKey) {
+    if (!input.proofKey.startsWith(`proofs/${inv.leaseId}/`)) throw badRequest("Upload the proof for this invoice first");
+    const file = await storage.read(input.proofKey);
+    if (!file) throw badRequest("Proof not found. Upload it before sending.");
+    const sha = crypto.createHash("sha256").update(file).digest("hex");
+    const dupe = await prisma.payment.findFirst({ where: { leaseId: inv.leaseId, proofSha256: sha, status: { in: ["PENDING_CONFIRMATION", "CONFIRMED"] } }, select: { id: true } });
+    if (dupe) throw conflict("This receipt is already attached to another payment");
+    const ext = input.proofKey.split(".").pop();
+    const proofContentType = ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    proof = { proofKey: input.proofKey, proofContentType, proofSha256: sha };
+  }
+  if (input.method === "UPI" && input.reference && UTR_RE.test(input.reference)) {
+    // The same UPI transaction can't pay two invoices (or be reported twice).
+    const dup = await prisma.payment.findFirst({ where: { leaseId: inv.leaseId, method: "UPI", reference: input.reference, status: { in: ["PENDING_CONFIRMATION", "CONFIRMED"] } } });
+    if (dup) throw conflict("That UPI reference (UTR) is already recorded on this lease");
+  }
 
   const payment = await prisma.$transaction(async (tx) => {
     const p = await tx.payment.create({
@@ -225,6 +270,7 @@ invoicesRouter.post("/:id/offline", async (req, res) => {
         status: "PENDING_CONFIRMATION",
         amountPaise: input.amountPaise,
         reference: input.reference,
+        ...proof,
         recordedById: me.sub,
         paidAt: input.paidOn,
       },
@@ -291,6 +337,14 @@ paymentsRouter.post("/:id/mock-complete", requireRole("TENANT"), async (req, res
   res.json(await invoiceFor(p.id));
 });
 
+/** Short-lived link to a payment's proof file, for the lease's owner and tenant (and the payer). */
+paymentsRouter.get("/:id/proof", async (req, res) => {
+  const { p, isOwner, isTenant } = await loadPayment(req);
+  if (!isOwner && !isTenant) throw forbidden();
+  if (!p.proofKey) throw notFound("Proof");
+  res.json({ url: await storage.privateUrl(p.proofKey, 300), contentType: p.proofContentType });
+});
+
 paymentsRouter.post("/:id/confirm", requireRole("OWNER"), async (req, res) => {
   const { p, isOwner } = await loadPayment(req);
   if (!isOwner) throw forbidden();
@@ -310,6 +364,21 @@ paymentsRouter.post("/:id/reject", requireRole("OWNER"), async (req, res) => {
   const r = await prisma.payment.updateMany({ where: { id: p.id, status: "PENDING_CONFIRMATION" }, data: { status: "REJECTED", rejectReason: reason } });
   if (!r.count) throw conflict("This payment isn't waiting for confirmation");
   res.json(await invoiceFor(p.id));
+});
+
+// ---------- Owner UPI ID for direct rent ----------
+/** The UPI ID tenants pay this owner's rent to. Tenants then report the UTR and the owner confirms it. */
+payoutAccountRouter.get("/upi", async (req, res) => {
+  const u = await prisma.user.findUniqueOrThrow({ where: { id: authUser(req).sub }, select: { rentUpiId: true } });
+  const out: RentUpiDTO = { upiId: u.rentUpiId };
+  res.json(out);
+});
+payoutAccountRouter.put("/upi", async (req, res) => {
+  const { upiId } = parse(rentUpiInputSchema, req.body);
+  const u = await prisma.user.update({ where: { id: authUser(req).sub }, data: { rentUpiId: upiId }, select: { rentUpiId: true } });
+  req.log.info({ hasUpi: Boolean(u.rentUpiId) }, "Owner rent UPI ID updated");
+  const out: RentUpiDTO = { upiId: u.rentUpiId };
+  res.json(out);
 });
 
 // ---------- Owner payout account ----------

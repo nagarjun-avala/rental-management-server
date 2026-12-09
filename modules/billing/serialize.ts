@@ -1,5 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client";
 import { invoiceNo, type InvoiceDTO, type PaymentDTO, type PayoutAccountDTO } from "../../contracts";
+import { config } from "../../config";
 import { daysBetween, istToday, ymd } from "../../lib/dates";
 
 export const invoiceInclude = {
@@ -8,7 +9,7 @@ export const invoiceInclude = {
       ownerId: true,
       tenantId: true,
       property: { select: { id: true, title: true, locality: true, city: true } },
-      owner: { select: { id: true, name: true, payoutAccount: { select: { status: true } } } },
+      owner: { select: { id: true, name: true, rentUpiId: true, payoutAccount: { select: { status: true } } } },
       tenant: { select: { id: true, name: true } },
     },
   },
@@ -47,6 +48,7 @@ export function paymentDto(p: PaymentRow, lease?: { ownerId: string; tenantId: s
     gateway: p.gateway,
     gatewayPaymentId: p.gatewayPaymentId,
     reference: p.reference,
+    hasProof: Boolean(p.proofKey),
     recordedBy: !p.recordedById || !lease ? null : p.recordedById === lease.ownerId ? "OWNER" : "TENANT",
     paidAt: iso(p.paidAt),
     confirmedAt: iso(p.confirmedAt),
@@ -101,6 +103,7 @@ export function invoiceDto(i: InvoiceRow, today = istToday()): InvoiceDTO {
     tenant: i.lease.tenant,
     owner: { id: i.lease.owner.id, name: i.lease.owner.name },
     payments: i.payments.map((p) => paymentDto(p, i.lease)),
-    onlinePayable: open && i.lease.owner.payoutAccount?.status === "ACTIVE" && i.totalPaise - i.paidPaise > 0,
+    onlinePayable: open && config.PAYMENT_GATEWAY !== "none" && i.lease.owner.payoutAccount?.status === "ACTIVE" && i.totalPaise - i.paidPaise > 0,
+    upi: open && i.lease.owner.rentUpiId && i.totalPaise - i.paidPaise > 0 ? { payeeId: i.lease.owner.rentUpiId, payeeName: i.lease.owner.name } : null,
   };
 }

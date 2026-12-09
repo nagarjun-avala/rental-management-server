@@ -62,7 +62,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | empty, `false` | Set for MinIO or R2 |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | empty | |
 | `S3_PUBLIC_BASE_URL` | empty | CDN or bucket URL; empty means presigned GET URLs |
-| `PAYMENT_GATEWAY` | `mock` | `mock` (development only, refused in production) or `razorpay` |
+| `PAYMENT_GATEWAY` | `mock` | `none` (no online checkout: tenants pay the owner's UPI ID or directly, attach a receipt, owner confirms), `mock` (development only, refused in production) or `razorpay` (needs Route) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | empty | Test or live keys from the Razorpay Dashboard. Required with `razorpay` |
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
 | `INVOICE_LEAD_DAYS` | `7` | Rent invoices are issued this many days before they're due |

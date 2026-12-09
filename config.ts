@@ -20,7 +20,8 @@ const envSchema = z.object({
   S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   S3_PUBLIC_BASE_URL: z.string().optional().transform((v) => v || undefined),
   // Phase 2: payments and billing
-  PAYMENT_GATEWAY: z.enum(["mock", "razorpay"]).default("mock"),
+  /** "none": no online checkout; tenants pay owners directly (UPI to the owner's UPI ID, cash, bank) and owners confirm. */
+  PAYMENT_GATEWAY: z.enum(["mock", "razorpay", "none"]).default("mock"),
   RAZORPAY_KEY_ID: z.string().optional().transform((v) => v || undefined),
   RAZORPAY_KEY_SECRET: z.string().optional().transform((v) => v || undefined),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),
@@ -70,7 +71,7 @@ if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "loc
 }
 
 if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_GATEWAY === "mock") {
-  logger.fatal("PAYMENT_GATEWAY=mock is for development only. Use razorpay in production.");
+  logger.fatal("PAYMENT_GATEWAY=mock is for development only. Use none (direct UPI to owners) or razorpay in production.");
   process.exit(1);
 }
 if (parsed.data.PAYMENT_GATEWAY === "razorpay" && (!parsed.data.RAZORPAY_KEY_ID || !parsed.data.RAZORPAY_KEY_SECRET || !parsed.data.RAZORPAY_WEBHOOK_SECRET)) {

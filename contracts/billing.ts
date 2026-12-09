@@ -106,8 +106,26 @@ export const offlinePaymentSchema = z.object({
   method: z.enum(OFFLINE_METHODS),
   reference: z.string().trim().max(80).optional().transform((v) => v || undefined),
   paidOn: day,
+  /** Storage key from POST /invoices/:id/proof-upload-url. Tenants must attach one for UPI, bank transfer and cheque. */
+  proofKey: z.string().trim().max(200).optional(),
+});
+/** Methods where a tenant's report needs a proof file (cash and other may not have one). */
+export const PROOF_REQUIRED_METHODS = ["UPI", "BANK_TRANSFER", "CHEQUE"] as const;
+export const proofUploadRequestSchema = z.object({
+  contentType: z.enum(["image/jpeg", "image/png", "image/webp", "application/pdf"]),
+  sizeBytes: z.number().int().positive().max(5 * 1024 * 1024, "Max 5 MB per proof"),
 });
 export type OfflinePaymentInput = z.infer<typeof offlinePaymentSchema>;
+
+/** UPI IDs (VPAs) look like name@bank: letters, digits, dot, hyphen, underscore before the @. */
+export const UPI_ID_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
+/** Owner: the UPI ID tenants pay rent to. null removes it. */
+export const rentUpiInputSchema = z.object({
+  upiId: z.union([z.string().trim().toLowerCase().regex(UPI_ID_RE, "UPI IDs look like name@okhdfcbank"), z.null()]),
+});
+export type RentUpiInput = z.infer<typeof rentUpiInputSchema>;
+/** A UTR (UPI transaction reference) is 12 digits. */
+export const UTR_RE = /^[0-9]{12}$/;
 
 export const rejectPaymentSchema = z.object({ reason: z.string().trim().min(3).max(300) });
 export const voidInvoiceSchema = z.object({ reason: z.string().trim().min(3).max(300) });
@@ -180,6 +198,8 @@ export interface PaymentDTO {
   gateway: string | null;
   gatewayPaymentId: string | null;
   reference: string | null;
+  /** A proof file is attached (GET /payments/:id/proof for a short-lived link). */
+  hasProof: boolean;
   recordedBy: "TENANT" | "OWNER" | null;
   paidAt: string | null;
   confirmedAt: string | null;
@@ -238,6 +258,12 @@ export interface InvoiceDTO {
   payments: PaymentDTO[];
   /** Whether the tenant can pay this invoice online now (owner has an active payout account and something is outstanding). */
   onlinePayable: boolean;
+  /** Set when the owner takes rent by UPI and something is outstanding: what the tenant's UPI app needs. */
+  upi: { payeeId: string; payeeName: string } | null;
+}
+
+export interface RentUpiDTO {
+  upiId: string | null;
 }
 
 export interface InvoiceListDTO {
@@ -331,7 +357,8 @@ export interface AdminLedgerListDTO {
 
 export interface AdminPaymentStatsDTO {
   month: string;
-  gateway: "RAZORPAY" | "MOCK";
+  /** NONE: no online checkout (tenants pay owners directly, e.g. UPI to the owner's UPI ID). */
+  gateway: "RAZORPAY" | "MOCK" | "NONE";
   collectedPaise: number;
   collectedCount: number;
   onlinePaise: number;
