@@ -486,6 +486,9 @@ model RentInvoice {
   /// Phase 3: approved tenant repair credit applied to this invoice.
   creditPaise      Int           @default(0)
   lateFeePaise     Int           @default(0)
+  /// Backdated lease: this month's rent fell due before the tenant accepted the lease. Its due date is moved to
+  /// the acceptance day, it never accrues late fees and it is left out of the HomeTrust score (we didn't see it happen).
+  backdated        Boolean       @default(false)
   /// rent + maintenance + deposit + lateFee - credit. Kept in step by the billing service.
   totalPaise       Int
   paidPaise        Int           @default(0)
@@ -950,6 +953,8 @@ model DepositSettlement {
   /// [{ category, label, amountPaise, note }]
   deductions      Json
   deductionsPaise Int
+  /// Of the agreed deductions, the part that paid open rent invoices ("Unpaid rent"); the rest is OWNER_DEDUCTIONS.
+  rentSettledPaise Int          @default(0)
   /// Unused repair credit returned with the deposit.
   creditsPaise    Int
   /// deposit - deductions + credits. Recomputed when agreed.

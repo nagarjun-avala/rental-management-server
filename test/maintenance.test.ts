@@ -331,6 +331,47 @@ describe("move-out", () => {
     await ledgerChecks();
   });
 
+  it("an Unpaid rent deduction pays the open rent invoices instead of charging the rent twice", async () => {
+    const { owner, tenant, lease: l } = await lease({ depositPaise: 1_00_000_00 });
+    await payDeposit(owner, l.id);
+    await api().post(`/leases/${l.id}/notice`).set(auth(tenant)).send({ moveOutDate: istDay(40), reason: "Moving cities" });
+    const open = await prisma.rentInvoice.findMany({ where: { leaseId: l.id, kind: "RENT", status: "ISSUED" }, orderBy: { dueDate: "asc" } });
+    expect(open.length).toBeGreaterThan(0);
+    const owed = open.reduce((s, i) => s + i.totalPaise, 0);
+    expect((await api().get(`/leases/${l.id}/deposit`).set(auth(owner))).body).toMatchObject({ unpaidRentPaise: owed, rentSettledPaise: 0 });
+
+    // Can't deduct more rent than is owed
+    const tooMuch = await api().post(`/leases/${l.id}/deposit/propose`).set(auth(owner)).send({ deductions: [{ category: "UNPAID_RENT", label: "Last month", amountPaise: owed + 1_00 }] });
+    expect(tooMuch.status).toBe(400);
+    const prop = await api().post(`/leases/${l.id}/deposit/propose`).set(auth(owner)).send({
+      deductions: [{ category: "UNPAID_RENT", label: "Rent not paid", amountPaise: owed }, { category: "CLEANING", label: "Deep cleaning", amountPaise: 3_000_00 }],
+    });
+    expect(prop.status).toBe(200);
+    expect(prop.body).toMatchObject({ deductionsPaise: owed + 3_000_00, refundPaise: 1_00_000_00 - owed - 3_000_00 });
+
+    // Before the tenant accepts, they pay ₹1,000 of the oldest invoice directly: that part is not taken from the deposit.
+    const part = await api().post(`/invoices/${open[0]!.id}/offline`).set(auth(owner)).send({ amountPaise: 1_000_00, method: "CASH", paidOn: istDay(0) });
+    expect(part.status).toBe(201);
+
+    const acc = await api().post(`/leases/${l.id}/deposit/accept`).set(auth(tenant));
+    expect(acc.status).toBe(200);
+    expect(acc.body).toMatchObject({ status: "AGREED", rentSettledPaise: owed - 1_000_00, deductionsPaise: owed - 1_000_00 + 3_000_00, refundPaise: 1_00_000_00 - owed + 1_000_00 - 3_000_00, unpaidRentPaise: 0 });
+    // Every rent invoice that was open is now paid: nothing is billed twice.
+    for (const i of open) expect((await prisma.rentInvoice.findUniqueOrThrow({ where: { id: i.id } })).status).toBe("PAID");
+    const inv = (await api().get(`/invoices/${open[0]!.id}`).set(auth(tenant))).body;
+    expect(inv).toMatchObject({ status: "PAID", outstandingPaise: 0 });
+    // Only the cleaning is a deduction the owner keeps; the rent went to the receivable it was owed against.
+    const kept = await prisma.ledgerEntry.aggregate({ where: { leaseId: l.id, account: "OWNER_DEDUCTIONS" }, _sum: { amountPaise: true } });
+    expect(kept._sum.amountPaise).toBe(-3_000_00);
+    const toRent = await prisma.ledgerTransaction.count({ where: { leaseId: l.id, kind: "DEPOSIT_TO_RENT" } });
+    expect(toRent).toBe(open.length);
+
+    await api().post(`/leases/${l.id}/deposit/refunded`).set(auth(owner)).send({ method: "UPI", reference: "UTR9" });
+    const held = await prisma.ledgerEntry.aggregate({ where: { leaseId: l.id, account: "DEPOSIT_HELD" }, _sum: { amountPaise: true } });
+    expect(held._sum.amountPaise).toBe(0);
+    await ledgerChecks();
+  });
+
   it("a disputed deposit is decided by an admin (split) and the settlement is fixed", async () => {
     const { owner, tenant, lease: l } = await lease();
     await payDeposit(owner, l.id);

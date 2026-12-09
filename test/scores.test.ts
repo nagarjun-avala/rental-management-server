@@ -4,7 +4,8 @@ import { computeScore, type EngineEvent } from "../modules/scores/engine";
 import { invoiceOutcome } from "../modules/scores/events";
 import { flushScoreRefreshes } from "../modules/scores/hooks";
 import { runScoreRefreshAll } from "../modules/scores/jobs";
-import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
+import { billLease } from "../modules/billing/service";
+import { api, asIfDaysAgo, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
 
 type Tok = { token: string };
 const auth = (t: Tok) => ({ Authorization: `Bearer ${t.token}` });
@@ -88,8 +89,11 @@ async function lease(opts: { start?: string; minScore?: number } = {}) {
     .send({ listingId: listing.id, tenantEmail: tenant.email, startDate: opts.start ?? istDay(-40), endDate: istDay(300), rentPaise: 25_000_00, depositPaise: 50_000_00, maintenancePaise: 0, rentDueDay: 5 });
   if (created.status !== 201) throw new Error(JSON.stringify(created.body));
   await api().post(`/leases/${created.body.id}/send`).set(auth(owner));
-  const acc = await api().post(`/leases/${created.body.id}/accept`).set(auth(tenant));
+  // The tenant accepted on the start day, so rent since then is on the normal schedule (not backdated).
+  const startedDaysAgo = Math.max(0, Math.round((Date.now() + 330 * 60_000 - new Date(`${opts.start ?? istDay(-40)}T00:00:00Z`).getTime()) / 86_400_000));
+  const acc = await asIfDaysAgo(startedDaysAgo, () => api().post(`/leases/${created.body.id}/accept`).set(auth(tenant)));
   if (acc.status !== 200) throw new Error(JSON.stringify(acc.body));
+  await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: created.body.id } }));
   return { owner, tenant, lease: acc.body as { id: string }, listing };
 }
 

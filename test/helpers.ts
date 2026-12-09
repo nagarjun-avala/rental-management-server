@@ -1,4 +1,5 @@
 import request from "supertest";
+import { vi } from "vitest";
 import { createApp } from "../app";
 import { prisma } from "../lib/prisma";
 import { flushScoreRefreshes } from "../modules/scores/hooks";
@@ -83,4 +84,18 @@ export async function makeAdmin(role: "SUPER_ADMIN" | "TRUST_SAFETY" | "SUPPORT"
   if (res.status !== 200) throw new Error(`admin login failed: ${res.status} ${JSON.stringify(res.body)}`);
   const cookie = ([] as string[]).concat(res.headers["set-cookie"] ?? [])[0];
   return { token: res.body.accessToken as string, admin, cookie };
+}
+
+/**
+ * Runs `fn` as if it were `daysAgo` days ago (only Date is faked). Use it to accept a lease "back then",
+ * so its rent is due on the normal schedule: rent that fell due before acceptance is backdated (no late
+ * fees, not scored). Follow with billLease(...) to issue what fell due since.
+ */
+export async function asIfDaysAgo<T>(daysAgo: number, fn: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - daysAgo * 86_400_000 });
+  try {
+    return await fn();
+  } finally {
+    vi.useRealTimers();
+  }
 }

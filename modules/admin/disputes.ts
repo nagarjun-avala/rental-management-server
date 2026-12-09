@@ -27,6 +27,7 @@ import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { adminCan } from "../../contracts";
 import { disputeDto, disputeInclude, resolveDispute } from "../maintenance/disputes";
+import { queueScoreRefresh } from "../scores/hooks";
 import { expenseDto, expenseInclude, ticketDto, ticketInclude } from "../maintenance/shared";
 import { effectiveCapBps } from "../maintenance/credit";
 import { recordAudit } from "./audit";
@@ -93,6 +94,8 @@ async function detail(id: string): Promise<AdminDisputeDetailDTO> {
         depositUnpaidPaise: 0,
         deductions: s.deductions as unknown as DepositDeduction[],
         deductionsPaise: s.deductionsPaise,
+        unpaidRentPaise: 0,
+        rentSettledPaise: s.rentSettledPaise,
         creditsPaise: s.creditsPaise,
         refundPaise: s.refundPaise,
         proposedAt: s.proposedAt.toISOString(),
@@ -181,6 +184,8 @@ adminDisputesRouter.post("/:id/resolve", manage, async (req, res) => {
     });
     return a;
   });
+  // A deposit decision can pay open rent invoices from the deposit ("Unpaid rent"): refresh the tenant's score.
+  if (d.kind === "DEPOSIT_DEDUCTION") queueScoreRefresh(d.lease.tenantId);
   await notify(
     [d.lease.ownerId, d.lease.tenantId].map((userId) => ({
       userId,

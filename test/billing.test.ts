@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
 import { prisma } from "../lib/prisma";
-import { accrueLateFees, runBilling } from "../modules/billing/service";
-import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
+import { accrueLateFees, billLease, runBilling } from "../modules/billing/service";
+import { deriveEvents } from "../modules/scores/events";
+import { api, asIfDaysAgo, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
 
 const day = (offset: number) => {
   const t = new Date(Date.now() + 330 * 60_000 + offset * 86_400_000);
@@ -10,7 +11,8 @@ const day = (offset: number) => {
 };
 const MOCK_SECRET = "mock-gateway-secret-not-for-production";
 
-async function activeLease(over: Record<string, unknown> = {}) {
+/** A lease that started 40 days ago and that the tenant accepted then (pass acceptedDaysAgo: 0 for a backdated lease accepted today). */
+async function activeLease(over: Record<string, unknown> = {}, acceptedDaysAgo = 40) {
   const owner = await signup("OWNER");
   const tenant = await signup("TENANT");
   const property = await createProperty(owner.token);
@@ -33,8 +35,10 @@ async function activeLease(over: Record<string, unknown> = {}) {
     });
   if (created.status !== 201) throw new Error(JSON.stringify(created.body));
   await api().post(`/leases/${created.body.id}/send`).auth(owner.token, { type: "bearer" });
-  const acc = await api().post(`/leases/${created.body.id}/accept`).auth(tenant.token, { type: "bearer" });
+  const acc = await asIfDaysAgo(acceptedDaysAgo, () => api().post(`/leases/${created.body.id}/accept`).auth(tenant.token, { type: "bearer" }));
   if (acc.status !== 200) throw new Error(JSON.stringify(acc.body));
+  // Issue what fell due between acceptance and today, as the daily billing run would have.
+  if (acceptedDaysAgo) await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: created.body.id } }));
   return { owner, tenant, lease: acc.body };
 }
 
@@ -285,6 +289,32 @@ describe("billing and payments", () => {
     const a2 = (await api().get(`/invoices/${r2.id}`).auth(pct.tenant.token, { type: "bearer" })).body;
     expect(a2.lateFeeCapPaise).toBe(Math.floor((r2.rentPaise * 50) / 10_000));
     expect(a2.lateFeePaise).toBe(a2.lateFeeCapPaise);
+    await ledgerBalanced();
+  });
+
+  it("backdated lease: rent due before the tenant accepted is not overdue, never gets late fees and isn't scored", async () => {
+    // Started 40 days ago, accepted today.
+    const { tenant, owner } = await activeLease({}, 0);
+    const items = (await api().get("/invoices").auth(tenant.token, { type: "bearer" })).body.items as { id: string; kind: string; backdated: boolean; dueDate: string; displayStatus: string; daysLate: number }[];
+    const back = items.filter((i) => i.kind === "RENT" && i.backdated);
+    expect(back.length).toBeGreaterThan(0);
+    for (const i of back) expect(i).toMatchObject({ dueDate: day(0), daysLate: 0 });
+    expect((await api().get("/invoices?filter=OVERDUE").auth(tenant.token, { type: "bearer" })).body.items).toHaveLength(0);
+
+    // 40 days on, still unpaid: no late fee on the backdated months (the normal months do get one)
+    const later = new Date(`${day(40)}T00:00:00Z`);
+    await runBilling(later);
+    const rows = await prisma.rentInvoice.findMany({ where: { lease: { tenantId: tenant.user.id }, kind: "RENT" } });
+    for (const r of rows.filter((r) => r.backdated)) expect(r.lateFeePaise).toBe(0);
+    expect(rows.some((r) => !r.backdated && r.lateFeePaise > 0)).toBe(true);
+
+    // The owner records that the backdated rent was paid (late, by its new due date): no HomeTrust event for it
+    const b = back[0]!;
+    const full = await prisma.rentInvoice.findUniqueOrThrow({ where: { id: b.id } });
+    expect((await api().post(`/invoices/${b.id}/offline`).auth(owner.token, { type: "bearer" }).send({ amountPaise: full.totalPaise, method: "CASH", paidOn: day(0) })).status).toBe(201);
+    const events = await deriveEvents(tenant.user.id, "TENANT", new Date(later.getTime() + 86_400_000));
+    const ids = rows.filter((r) => r.backdated).map((r) => r.id);
+    expect(events.filter((e) => ids.some((id) => e.sourceId.startsWith(id)))).toHaveLength(0);
     await ledgerBalanced();
   });
 

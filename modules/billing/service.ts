@@ -75,6 +75,7 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
             totalPaise: total,
             billedDays: p.billedDays,
             monthDays: p.monthDays,
+            backdated: p.backdated,
             // Credit can cover a whole invoice (cap 100%, no maintenance): nothing left to pay.
             ...(total === 0 ? { status: "PAID" as const, paidAt: issuedAt } : {}),
             // Seed/demo only: pretend it was issued on schedule.
@@ -103,10 +104,13 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
   return created;
 }
 
-/** Accrues late fees on unpaid rent invoices up to `asOf`. Returns how many invoices changed. */
+/**
+ * Accrues late fees on unpaid rent invoices up to `asOf`. Returns how many invoices changed.
+ * Backdated invoices (rent that fell due before the tenant accepted the lease) never accrue late fees.
+ */
 export async function accrueLateFees(asOf = istToday()): Promise<number> {
   const open = await prisma.rentInvoice.findMany({
-    where: { kind: "RENT", status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: asOf }, lease: { lateFeePerDayPaise: { gt: 0 } } },
+    where: { kind: "RENT", backdated: false, status: { in: ["ISSUED", "PARTLY_PAID"] }, dueDate: { lt: asOf }, lease: { lateFeePerDayPaise: { gt: 0 } } },
     include: { lease: { select: { lateFeeGraceDays: true, lateFeePerDayPaise: true, lateFeeCapType: true, lateFeeCapBps: true, lateFeeCapPaise: true } } },
   });
   let changed = 0;
@@ -218,7 +222,7 @@ export async function runBilling(asOf = istToday()): Promise<BillingRunResultDTO
 
 // ---------- Money in and out ----------
 
-async function applyToInvoice(tx: Tx, invoiceId: string, amount: number, paidAt: Date) {
+export async function applyToInvoice(tx: Tx, invoiceId: string, amount: number, paidAt: Date) {
   const inv = await tx.rentInvoice.update({ where: { id: invoiceId }, data: { paidPaise: { increment: amount } } });
   const paid = inv.paidPaise >= inv.totalPaise;
   const status = inv.status === "VOID" ? "VOID" : paid ? "PAID" : inv.paidPaise > 0 ? "PARTLY_PAID" : "ISSUED";
