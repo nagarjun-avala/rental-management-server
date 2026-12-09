@@ -256,8 +256,7 @@ reviewsRouter.post("/", async (req, res) => {
   let created;
   try {
     created = await prisma.$transaction(async (tx) => {
-      // One rating per person per lease/ticket. The partial unique index for this was raw SQL in the old migrations,
-      // which `prisma db push` doesn't create, so check here too.
+      // One rating per person per lease/ticket (also enforced by reviews_*_once in prisma/safeguards.sql).
       const dup = await tx.review.findFirst({ where: { leaseId: lease.id, kind: input.kind, ticketId: input.ticketId ?? null, raterId: me.sub }, select: { id: true } });
       if (dup) throw conflict("You have already rated this");
       const r = await tx.review.create({

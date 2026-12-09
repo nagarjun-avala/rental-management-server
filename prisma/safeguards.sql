@@ -225,6 +225,9 @@ ALTER TABLE "reviews" DROP CONSTRAINT IF EXISTS "reviews_ticket_kind";
 ALTER TABLE "reviews" ADD CONSTRAINT "reviews_ticket_kind" CHECK (("kind" = 'TICKET') = ("ticketId" IS NOT NULL));
 ALTER TABLE "reviews" DROP CONSTRAINT IF EXISTS "reviews_not_self";
 ALTER TABLE "reviews" ADD CONSTRAINT "reviews_not_self" CHECK ("raterId" <> "rateeId");
+-- Home ratings (D5.2): 1-5, and only on a tenant's tenancy rating.
+ALTER TABLE "reviews" DROP CONSTRAINT IF EXISTS "reviews_home_rating";
+ALTER TABLE "reviews" ADD CONSTRAINT "reviews_home_rating" CHECK ("homeRating" IS NULL OR ("homeRating" BETWEEN 1 AND 5 AND "kind" = 'TENANCY' AND "raterRole" = 'TENANT'));
 
 -- At most one live (pending or approved) document of each type per user; the same file can't be used twice.
 CREATE UNIQUE INDEX IF NOT EXISTS "kyc_documents_live_type" ON "kyc_documents" ("userId", "type") WHERE "status" IN ('PENDING', 'APPROVED');
