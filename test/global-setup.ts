@@ -1,9 +1,13 @@
 import { execSync } from "node:child_process";
+import { applySafeguards } from "../lib/db-safeguards";
 
-export default function setup() {
+export default async function setup() {
   const url = process.env.TEST_DATABASE_URL ?? "postgresql://homeledger:homeledger@localhost:5432/homeledger_test";
-  execSync("npx prisma migrate deploy", {
+  // The repo uses `prisma db push` (no prisma/migrations), so sync the test DB the same way,
+  // then add the rules db push can't create (triggers, partial unique indexes, CHECKs).
+  execSync("npx prisma db push", {
     env: { ...process.env, DATABASE_URL: url },
     stdio: "inherit",
   });
+  await applySafeguards(url);
 }

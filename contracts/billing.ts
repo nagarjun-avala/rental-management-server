@@ -2,6 +2,8 @@
  * Phase 2 contracts: invoices, payments, ledger. Keep enums in sync with prisma/schema.prisma.
  */
 import { z } from "zod";
+import type { LateFeeCapType } from "./enums";
+import { formatINR } from "./money";
 
 export const INVOICE_KINDS = ["RENT", "DEPOSIT"] as const;
 export type InvoiceKind = (typeof INVOICE_KINDS)[number];
@@ -235,6 +237,8 @@ export interface InvoiceDTO {
   depositPaise: number;
   creditPaise: number;
   lateFeePaise: number;
+  /** Most late fee this invoice can carry under the lease's cap; null when the lease has no cap (RENT invoices only). */
+  lateFeeCapPaise: number | null;
   totalPaise: number;
   paidPaise: number;
   /** totalPaise - paidPaise, never below 0. */
@@ -396,4 +400,39 @@ export interface BillingRunResultDTO {
   expensesAutoApproved?: number;
   ticketsAutoConfirmed?: number;
   depositsOverdue?: number;
+}
+
+// ---------- Late fee caps (owner's choice per lease) ----------
+
+export interface LateFeeTerms {
+  lateFeePerDayPaise: number;
+  lateFeeGraceDays: number;
+  lateFeeCapType: LateFeeCapType;
+  /** PERCENT_OF_RENT only: basis points of the invoice's rent, e.g. 1000 = 10%. */
+  lateFeeCapBps: number;
+  /** FIXED only: most late fee one invoice can carry. */
+  lateFeeCapPaise: number;
+}
+
+/** Most late fee an invoice with this rent can carry, or null when the lease has no cap. */
+export function lateFeeCapFor(t: Pick<LateFeeTerms, "lateFeeCapType" | "lateFeeCapBps" | "lateFeeCapPaise">, invoiceRentPaise: number): number | null {
+  if (t.lateFeeCapType === "PERCENT_OF_RENT") return Math.floor((invoiceRentPaise * t.lateFeeCapBps) / 10_000);
+  if (t.lateFeeCapType === "FIXED") return t.lateFeeCapPaise;
+  return null;
+}
+
+const pctText = (bps: number) => `${(bps / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}%`;
+
+/** The cap in words, e.g. "10% of the month's rent" or "₹1,000". Null when there is no cap. */
+export function lateFeeCapText(t: Pick<LateFeeTerms, "lateFeeCapType" | "lateFeeCapBps" | "lateFeeCapPaise">, money: (paise: number) => string = formatINR): string | null {
+  if (t.lateFeeCapType === "PERCENT_OF_RENT") return `${pctText(t.lateFeeCapBps)} of the month's rent`;
+  if (t.lateFeeCapType === "FIXED") return money(t.lateFeeCapPaise);
+  return null;
+}
+
+/** e.g. "₹100 a day after 3 days' grace, capped at 10% of the month's rent per invoice". `money` formats paise (PDFs pass their own). */
+export function lateFeeTermsText(t: LateFeeTerms, money: (paise: number) => string = formatINR): string {
+  if (!t.lateFeePerDayPaise) return "None";
+  const cap = lateFeeCapText(t, money);
+  return `${money(t.lateFeePerDayPaise)} a day after ${t.lateFeeGraceDays} days' grace, ${cap ? `capped at ${cap} per invoice` : "no cap"}`;
 }

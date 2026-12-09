@@ -1,5 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client";
-import { invoiceNo, type InvoiceDTO, type PaymentDTO, type PayoutAccountDTO } from "../../contracts";
+import { invoiceNo, lateFeeCapFor, type InvoiceDTO, type PaymentDTO, type PayoutAccountDTO } from "../../contracts";
 import { config } from "../../config";
 import { daysBetween, istToday, ymd } from "../../lib/dates";
 
@@ -8,6 +8,9 @@ export const invoiceInclude = {
     select: {
       ownerId: true,
       tenantId: true,
+      lateFeeCapType: true,
+      lateFeeCapBps: true,
+      lateFeeCapPaise: true,
       property: { select: { id: true, title: true, locality: true, city: true } },
       owner: { select: { id: true, name: true, rentUpiId: true, payoutAccount: { select: { status: true } } } },
       tenant: { select: { id: true, name: true } },
@@ -86,6 +89,7 @@ export function invoiceDto(i: InvoiceRow, today = istToday()): InvoiceDTO {
     depositPaise: i.depositPaise,
     creditPaise: i.creditPaise,
     lateFeePaise: i.lateFeePaise,
+    lateFeeCapPaise: i.kind === "RENT" ? lateFeeCapFor(i.lease, i.rentPaise) : null,
     totalPaise: i.totalPaise,
     paidPaise: i.paidPaise,
     outstandingPaise: i.status === "VOID" ? 0 : Math.max(0, i.totalPaise - i.paidPaise),

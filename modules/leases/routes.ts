@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import { Prisma, type LeaseStatus } from "../../generated/prisma/client";
 import { z } from "zod";
-import { leaseInputSchema, leaseNoticeSchema, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
+import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPES, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
@@ -58,6 +58,9 @@ function dto(l: Row, platformBps: number): LeaseDTO {
     escalationBps: l.escalationBps,
     lateFeeGraceDays: l.lateFeeGraceDays,
     lateFeePerDayPaise: l.lateFeePerDayPaise,
+    lateFeeCapType: l.lateFeeCapType,
+    lateFeeCapBps: l.lateFeeCapBps,
+    lateFeeCapPaise: l.lateFeeCapPaise,
     repairCreditCapBps: propertyCapBps ?? platformBps,
     ackHoursUrgent: l.ackHoursUrgent,
     ackHoursNormal: l.ackHoursNormal,
@@ -166,6 +169,9 @@ const leaseUpdateSchema = z
     escalationBps: z.number().int().min(0).max(5000),
     lateFeeGraceDays: z.number().int().min(0).max(30),
     lateFeePerDayPaise: z.number().int().nonnegative().max(2_147_483_647),
+    lateFeeCapType: z.enum(LATE_FEE_CAP_TYPES),
+    lateFeeCapBps: z.number().int().min(0).max(10000),
+    lateFeeCapPaise: z.number().int().nonnegative().max(2_147_483_647),
     repairCreditCapBps: z.number().int().min(0).max(10000),
     ackHoursUrgent: z.number().int().min(1).max(72),
     ackHoursNormal: z.number().int().min(1).max(168),
@@ -182,6 +188,12 @@ leasesRouter.patch("/:id", requireRole("OWNER"), async (req, res) => {
   const start = input.startDate ?? l.startDate;
   const end = input.endDate ?? l.endDate;
   if (end <= start) throw badRequest("End date must be after start date");
+  const cap = lateFeeCapIssue({
+    lateFeeCapType: input.lateFeeCapType ?? l.lateFeeCapType,
+    lateFeeCapBps: input.lateFeeCapBps ?? l.lateFeeCapBps,
+    lateFeeCapPaise: input.lateFeeCapPaise ?? l.lateFeeCapPaise,
+  });
+  if (cap) throw badRequest(cap.message);
   res.json(await transition(l, ["DRAFT"], input));
 });
 

@@ -9,7 +9,7 @@ Needs Node 20+, PostgreSQL 16 and Redis 7 (`docker compose up -d postgres minio 
 ```bash
 cp .env.example .env          # set DATABASE_URL and JWT_ACCESS_SECRET
 npm install                   # also runs prisma generate
-npx prisma migrate deploy     # apply migrations
+npm run db:push               # prisma db push + database safeguards
 npm run db:seed               # demo users, admins, properties and listings
 npm run dev                   # http://localhost:4000, reloads on change
 npm run worker                # second terminal: daily billing job (needs Redis)
@@ -17,12 +17,7 @@ npm run worker                # second terminal: daily billing job (needs Redis)
 
 Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 
-If your database was created with `prisma db push` (no migration history), `migrate deploy` stops with error P3005. Mark the first migration as already applied, then deploy the rest:
-
-```bash
-npx prisma migrate resolve --applied 20261207000000_init
-npx prisma migrate deploy
-```
+The schema is synced with `prisma db push` (there is no `prisma/migrations`). `db push` can't create partial unique indexes, CHECK constraints or triggers, so those live in `prisma/safeguards.sql` and must be applied after every push. See [Database safeguards](#database-safeguards).
 
 Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev`.
 
@@ -35,8 +30,9 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm start` | Run the compiled server (`dist/server.js`) |
 | `npm run typecheck` | Type-check without emitting |
 | `npm test` | Vitest integration tests against a real Postgres (`homeledger_test`) |
-| `npm run db:migrate` | Create a new migration in development (`prisma migrate dev`) |
-| `npm run db:deploy` | Apply migrations (`prisma migrate deploy`) |
+| `npm run db:push` | `prisma db push`, then `db:safeguards` |
+| `npm run db:safeguards` | Apply `prisma/safeguards.sql` (uses `.env`). Safe to run again |
+| `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render |
 | `npm run db:seed` | Load demo data |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
@@ -116,8 +112,8 @@ prisma/
   schema.prisma        models: User, RefreshToken, Property, PropertyPhoto, Listing, Enquiry, SavedSearch,
                        Lease, ListingReport, Admin, AdminSession, AdminAuditLog,
                        RentInvoice, Payment, PayoutAccount, LedgerTransaction, LedgerEntry, GatewayEvent
-  migrations/          SQL migrations, including partial unique indexes, append-only/last-super-admin triggers,
-                       and the ledger's append-only and must-balance triggers
+  safeguards.sql       rules db push can't create: partial unique indexes, CHECKs, append-only/last-super-admin
+                       triggers, and the ledger's append-only and must-balance triggers (npm run db:safeguards)
   seed.ts              demo data
 src/
   server.ts            starts the HTTP server
@@ -133,6 +129,38 @@ src/
 test/                  Vitest tests (auth, listings, leases, admin, rent schedule, billing and payments)
 ```
 
+## Database safeguards
+
+`prisma/safeguards.sql` holds the rules the database enforces itself, so they hold even if app code is bypassed or two requests race:
+
+- **Append-only:** `ledger_transactions`, `ledger_entries`, `admin_audit_log`, `ticket_events`, `dispute_events`; `score_events` can only be voided, once.
+- **Ledger balance:** every ledger transaction's entries sum to zero (deferred trigger, checked at commit).
+- **Admins:** there is always at least one active super admin.
+- **One at a time (partial unique indexes):** one open lease per property, one live listing per property and kind, one unfinished checkout per invoice, one claim per repair bill, one open dispute per subject, one open appeal per score event, one rating per rater per lease or ticket, one live KYC document per type and per file.
+- **Ranges (CHECKs):** repair credits and approved amounts within the bill, repair credit caps and late fee caps 0-100%, HomeTrust score 300-900, score event weights, ratings 1-5, KYC last-4 and PAN format.
+
+`prisma db push` doesn't create these, but it leaves them alone once they exist. Apply them after every `db push`, on every database (local, test, staging, production). The script runs the whole file in one transaction and is safe to run again; if a rule can't be applied (say existing rows break a CHECK), it changes nothing and prints the error.
+
+```bash
+npm run db:push                         # local: db push + safeguards
+npm run db:safeguards                   # safeguards only
+```
+
+**On Render:** set the **Pre-Deploy Command** of the web service (Settings, Build & Deploy) to
+
+```bash
+npx prisma db push && npm run db:safeguards:start
+```
+
+It runs after the build, so `dist/scripts/db-safeguards.js` exists, and only needs `pg` (a regular dependency). On a plan without a pre-deploy command, run it once from your machine against the database's **External Database URL** after each schema change:
+
+```bash
+DATABASE_URL="postgresql://...render.com/homeledger" npx prisma db push
+DATABASE_URL="postgresql://...render.com/homeledger" npm run db:safeguards
+```
+
+Check it worked: `psql "$DATABASE_URL" -c "select tgname from pg_trigger where not tgisinternal"` lists 8 triggers.
+
 ## Contracts
 
 `src/contracts/` is shared with the frontends. After changing it, run `../scripts/sync-contracts.sh` from the repo root to copy it into `tenant/`, `owner/` and `admin/`.
@@ -144,7 +172,7 @@ createdb homeledger_test      # once
 npm test
 ```
 
-Tests run `prisma migrate deploy` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis.
+Tests run `prisma db push` and then apply `prisma/safeguards.sql` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis.
 
 ## Payments (Phase 2)
 
@@ -152,7 +180,7 @@ How the money works, the ledger accounts and the Razorpay setup are in [docs/pha
 
 ## Phase 5: reviews, KYC, documents, reports
 
-- Migration `20261208200000_phase5_reviews_kyc_reports`: run `npx prisma migrate deploy`.
+- Schema: run `npm run db:push` (the review and KYC partial indexes and checks are in `prisma/safeguards.sql`).
 - Reviews open when a lease ends (30 days) or a repair is confirmed (14 days). Each side's review stays sealed until both have rated or the window closes. Stars are public; comments are shown only to the person rated and to people in an active enquiry or lease with them. Admins can hide a comment (`/admin/reviews`); the stars still count.
 - KYC is a manual admin queue (`/admin/kyc`, permissions `kyc.read` / `kyc.manage`). Files live under `kyc/<userId>/` in private storage and open through 5-minute signed links. Aadhaar is stored as the last 4 digits only. `modules/kyc/provider.ts` is the hook for a future DigiLocker or Aadhaar e-KYC provider (`KYC_PROVIDER`); it uses the same decision path as admins.
 - PDFs are made with pdfkit (agreement on lease acceptance, receipts and statements on request). Admin reports write CSVs under `reports/`; schedules run from the worker (`REPORT_CRON`). Email delivery of schedules and reference requests is not wired yet.

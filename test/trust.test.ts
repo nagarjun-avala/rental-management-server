@@ -100,30 +100,97 @@ describe("Phase 5 reviews (double-blind, weighted)", () => {
     expect(s.body.categories.find((c: { category: string }) => c.category === "OWNER_RATINGS")).toMatchObject({ events: 1, ready: true });
   });
 
-  it("reveals a one-sided review when the window closes, and shows comments only to people with an active enquiry or lease", async () => {
+  it("reveals a one-sided review when the window closes; a tenant's ratings are seen only by their owners and owners with an open enquiry", async () => {
     const { owner, tenant, lease: l } = await endedLease();
     await api().post("/reviews").set(auth(owner)).send({ kind: "TENANCY", leaseId: l.id, rating: 4, comment: "Good tenant overall." });
     expect(await revealDueReviews(new Date(Date.now() + 10 * DAY))).toBe(0);
     expect(await revealDueReviews(new Date(Date.now() + 31 * DAY))).toBe(1);
     await flushScoreRefreshes();
 
+    // Signed out, or an unrelated owner: nothing at all, not even stars.
     const anon = await api().get(`/users/${tenant.user.id}/reviews`);
-    expect(anon.body).toMatchObject({ average: 4, count: 1, commentsVisible: false });
-    expect(anon.body.items[0]).toMatchObject({ comment: null, hasComment: true });
-
-    // Another owner with an open enquiry from this tenant can read comments.
+    expect(anon.body).toMatchObject({ average: null, count: 0, ratingsVisible: false, commentsVisible: false, access: null, items: [] });
     const other = await signup("OWNER");
+    const stranger = await api().get(`/users/${tenant.user.id}/reviews`).set(auth(other));
+    expect(stranger.body).toMatchObject({ ratingsVisible: false, count: 0, items: [] });
+    expect((await api().get(`/users/${tenant.user.id}/trust`).set(auth(other))).body.rating).toBeNull();
+    // Another tenant: nothing.
+    const otherTenant = await signup("TENANT");
+    expect((await api().get(`/users/${tenant.user.id}/reviews`).set(auth(otherTenant))).body.ratingsVisible).toBe(false);
+
+    // The tenant themself, and the owner who leased to them (lease ended), see ratings and comments.
+    const self = await api().get(`/users/${tenant.user.id}/reviews`).set(auth(tenant));
+    expect(self.body).toMatchObject({ access: "self", average: 4, count: 1 });
+    const past = await api().get(`/users/${tenant.user.id}/reviews`).set(auth(owner));
+    expect(past.body).toMatchObject({ access: "lease", ratingsVisible: true, average: 4, count: 1 });
+    expect(past.body.items[0].comment).toBe("Good tenant overall.");
+
+    // Another owner with an open enquiry from this tenant can see them...
     const p = await createProperty(other.token);
     const lst = await createRentListing(other.token, p.id);
     const e = await api().post(`/listings/${lst.id}/enquiries`).set(auth(tenant)).send({ message: "Hello, I'd like to see this home" });
     expect(e.status).toBe(201);
     const seen = await api().get(`/users/${tenant.user.id}/reviews`).set(auth(other));
-    expect(seen.body.commentsVisible).toBe(true);
+    expect(seen.body).toMatchObject({ access: "enquiry", ratingsVisible: true, commentsVisible: true });
     expect(seen.body.items[0].comment).toBe("Good tenant overall.");
     const recv = await api().get("/enquiries/received").set(auth(other));
     expect(recv.body.items[0].applicantTrust).toMatchObject({ rating: { average: 4, count: 1 } });
+
+    // ...until they decline it.
+    expect((await api().patch(`/enquiries/${e.body.id}`).set(auth(other)).send({ status: "REJECTED" })).status).toBe(200);
+    expect((await api().get(`/users/${tenant.user.id}/reviews`).set(auth(other))).body.ratingsVisible).toBe(false);
+    const recv2 = await api().get("/enquiries/received").set(auth(other));
+    expect(recv2.body.items[0].applicantTrust.rating).toBeNull();
     // Window closed: tenant can no longer rate.
     expect((await api().get("/reviews/me").set(auth(tenant))).body.pending).toHaveLength(1); // real clock: still open
+  });
+
+  it("shows an owner's ratings and comments to everyone, and the home's rating on search cards", async () => {
+    const { owner, tenant, lease: l, listing, property } = await endedLease();
+    const pend = await api().get("/reviews/me").set(auth(tenant));
+    expect(pend.body.pending[0].homeQuestions.map((q: { key: string }) => q.key)).toEqual(["condition", "utilities", "area"]);
+    // Owners can't rate the home; only tenancy ratings carry a home rating.
+    expect((await api().post("/reviews").set(auth(owner)).send({ kind: "TENANCY", leaseId: l.id, rating: 4, homeRating: 5 })).status).toBe(400);
+    expect((await api().post("/reviews").set(auth(tenant)).send({ kind: "TENANCY", leaseId: l.id, rating: 4, homeAnswers: { condition: 4 } })).status).toBe(400);
+    expect((await api().post("/reviews").set(auth(tenant)).send({ kind: "TENANCY", leaseId: l.id, rating: 4, homeRating: 4, homeAnswers: { pool: 4 } })).status).toBe(400);
+
+    const r = await api().post("/reviews").set(auth(tenant)).send({
+      kind: "TENANCY", leaseId: l.id, rating: 4, answers: { maintenance: 4, deposit: 5 }, homeRating: 5, homeAnswers: { condition: 5, utilities: 4, area: 5 }, comment: "Bright flat, quick repairs.",
+    });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ homeRating: 5, homeAnswers: { condition: 5 }, property: { id: property.id } });
+    // Sealed until the window closes (the owner hasn't rated).
+    expect((await prisma.property.findUniqueOrThrow({ where: { id: property.id } })).homeRatingCount).toBe(0);
+    expect(await revealDueReviews(new Date(Date.now() + 31 * DAY))).toBe(1);
+
+    // Owner ratings and comments are public, also signed out.
+    const pub = await api().get(`/users/${owner.user.id}/reviews`);
+    expect(pub.body).toMatchObject({ access: "public", ratingsVisible: true, average: 4, count: 1 });
+    expect(pub.body.items[0]).toMatchObject({ comment: "Bright flat, quick repairs.", homeRating: 5 });
+    expect((await api().get(`/users/${owner.user.id}/trust`)).body.rating).toMatchObject({ average: 4, count: 1 });
+
+    // The home's rating: on search cards (with the owner's rating), detail and its reviews page.
+    // The ended lease's listing is LET, so list the home again to search it.
+    const fresh = await createRentListing(owner.token, property.id);
+    const other = await signup("OWNER");
+    const p2 = await createProperty(other.token);
+    const unrated = await createRentListing(other.token, p2.id);
+    const s1 = await api().get("/listings").query({ kind: "RENT", sort: "rating" });
+    expect(s1.body.items.map((i: { id: string }) => i.id).slice(0, 2)).toEqual([fresh.id, unrated.id]);
+    expect(s1.body.items[0]).toMatchObject({ homeRating: { average: 5, count: 1 }, ownerRating: { average: 4, count: 1 } });
+    expect(s1.body.items[1]).toMatchObject({ homeRating: { average: null, count: 0 }, ownerRating: { average: null, count: 0 } });
+    const f4 = await api().get("/listings").query({ kind: "RENT", minHomeRating: 4 });
+    expect(f4.body.items.map((i: { id: string }) => i.id)).toEqual([fresh.id]);
+    const f4u = await api().get("/listings").query({ kind: "RENT", minHomeRating: 4, includeUnrated: "true" });
+    expect(f4u.body.items.map((i: { id: string }) => i.id).sort()).toEqual([fresh.id, unrated.id].sort());
+    const d = await api().get(`/listings/${fresh.id}`);
+    expect(d.body).toMatchObject({ homeRating: { average: 5, count: 1 }, ownerRating: { average: 4, count: 1 } });
+    const hr = await api().get(`/listings/${fresh.id}/reviews`);
+    expect(hr.status).toBe(200);
+    expect(hr.body).toMatchObject({ propertyId: property.id, average: 5, count: 1, distribution: [1, 0, 0, 0, 0] });
+    expect(hr.body.questions.map((q: { key: string; average: number }) => [q.key, q.average])).toEqual([["condition", 5], ["utilities", 4], ["area", 5]]);
+    expect(hr.body.items[0]).toMatchObject({ comment: "Bright flat, quick repairs.", rater: { id: tenant.user.id } });
+    expect(listing.id).not.toBe(fresh.id);
   });
 
   it("rates a confirmed ticket, and admins can hide a reported comment while the rating still counts", async () => {

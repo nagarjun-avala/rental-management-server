@@ -267,6 +267,44 @@ describe("billing and payments", () => {
     await ledgerBalanced();
   });
 
+  it("stops late fees at the owner's cap and shows the cap on the invoice", async () => {
+    // Fixed cap of ₹250: due 35 days ago, so uncapped it would be well over ₹250.
+    const { tenant } = await activeLease({ lateFeeCapType: "FIXED", lateFeeCapPaise: 250_00 });
+    const rent = (await api().get("/invoices?filter=OVERDUE").auth(tenant.token, { type: "bearer" })).body.items.find((i: { kind: string; daysLate: number }) => i.kind === "RENT" && i.daysLate > 6);
+    expect(rent.lateFeeCapPaise).toBe(250_00);
+    await accrueLateFees();
+    const after = (await api().get(`/invoices/${rent.id}`).auth(tenant.token, { type: "bearer" })).body;
+    expect(after.lateFeePaise).toBe(250_00);
+    expect(after.totalPaise).toBe(rent.totalPaise + 250_00);
+
+    // Share of rent: 0.5% of that month's rent
+    const pct = await activeLease({ lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 50 });
+    expect(pct.lease).toMatchObject({ lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 50 });
+    const r2 = (await api().get("/invoices?filter=OVERDUE").auth(pct.tenant.token, { type: "bearer" })).body.items.find((i: { kind: string; daysLate: number }) => i.kind === "RENT" && i.daysLate > 6);
+    await accrueLateFees();
+    const a2 = (await api().get(`/invoices/${r2.id}`).auth(pct.tenant.token, { type: "bearer" })).body;
+    expect(a2.lateFeeCapPaise).toBe(Math.floor((r2.rentPaise * 50) / 10_000));
+    expect(a2.lateFeePaise).toBe(a2.lateFeeCapPaise);
+    await ledgerBalanced();
+  });
+
+  it("rejects a late fee cap type without its amount", async () => {
+    const owner = await signup("OWNER");
+    const tenant = await signup("TENANT");
+    const property = await createProperty(owner.token);
+    const listing = await createRentListing(owner.token, property.id);
+    const body = { listingId: listing.id, tenantEmail: tenant.email, startDate: day(1), endDate: day(300), rentPaise: 30_000_00, depositPaise: 0, lateFeePerDayPaise: 100_00 };
+    const bad = await api().post("/leases").auth(owner.token, { type: "bearer" }).send({ ...body, lateFeeCapType: "PERCENT_OF_RENT" });
+    expect(bad.status).toBe(400);
+    const ok = await api().post("/leases").auth(owner.token, { type: "bearer" }).send({ ...body, lateFeeCapType: "FIXED", lateFeeCapPaise: 2_000_00 });
+    expect(ok.status).toBe(201);
+    // A draft edit that switches type must bring the new amount
+    const sw = await api().patch(`/leases/${ok.body.id}`).auth(owner.token, { type: "bearer" }).send({ lateFeeCapType: "PERCENT_OF_RENT" });
+    expect(sw.status).toBe(400);
+    const sw2 = await api().patch(`/leases/${ok.body.id}`).auth(owner.token, { type: "bearer" }).send({ lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 1000 });
+    expect(sw2.body).toMatchObject({ lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 1000 });
+  });
+
   it("owner voids an unpaid invoice and the statement follows", async () => {
     const { tenant, owner, lease } = await activeLease({ startDate: day(-10), endDate: day(400), noticePeriodDays: 0 });
     const open = (await api().get("/invoices?filter=OPEN").auth(owner.token, { type: "bearer" })).body.items;

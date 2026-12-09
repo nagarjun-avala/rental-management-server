@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { escalatedRent, lateFeeFor, planInvoices, prorate } from "../modules/billing/schedule";
+import { lateFeeCapFor, lateFeeTermsText } from "../contracts";
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const ymd = (x: Date) => x.toISOString().slice(0, 10);
@@ -59,5 +60,22 @@ describe("rent schedule", () => {
     expect(lateFeeFor(d("2026-02-05"), d("2026-02-09"), 3, 100_00)).toBe(100_00);
     expect(lateFeeFor(d("2026-02-05"), d("2026-02-15"), 3, 100_00)).toBe(700_00);
     expect(lateFeeFor(d("2026-02-05"), d("2026-02-15"), 3, 0)).toBe(0);
+  });
+
+  it("never charges more late fee than the owner's cap", () => {
+    expect(lateFeeFor(d("2026-02-05"), d("2026-02-15"), 3, 100_00, 500_00)).toBe(500_00);
+    expect(lateFeeFor(d("2026-02-05"), d("2026-02-10"), 3, 100_00, 500_00)).toBe(200_00);
+    expect(lateFeeFor(d("2026-02-05"), d("2026-02-15"), 3, 100_00, null)).toBe(700_00);
+    expect(lateFeeFor(d("2026-02-05"), d("2026-02-15"), 3, 100_00, 0)).toBe(0);
+  });
+
+  it("works out the cap as a share of rent or a fixed amount", () => {
+    expect(lateFeeCapFor({ lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 1000, lateFeeCapPaise: 0 }, 25_000_00)).toBe(2_500_00);
+    expect(lateFeeCapFor({ lateFeeCapType: "FIXED", lateFeeCapBps: 0, lateFeeCapPaise: 1_000_00 }, 25_000_00)).toBe(1_000_00);
+    expect(lateFeeCapFor({ lateFeeCapType: "NONE", lateFeeCapBps: 1000, lateFeeCapPaise: 1_000_00 }, 25_000_00)).toBeNull();
+    expect(lateFeeTermsText({ lateFeePerDayPaise: 100_00, lateFeeGraceDays: 3, lateFeeCapType: "PERCENT_OF_RENT", lateFeeCapBps: 1000, lateFeeCapPaise: 0 })).toBe(
+      "₹100 a day after 3 days' grace, capped at 10% of the month's rent per invoice",
+    );
+    expect(lateFeeTermsText({ lateFeePerDayPaise: 0, lateFeeGraceDays: 3, lateFeeCapType: "FIXED", lateFeeCapBps: 0, lateFeeCapPaise: 100_00 })).toBe("None");
   });
 });

@@ -2,6 +2,7 @@ import type {
   EnquiryStatus,
   Furnishing,
   LeaseStatus,
+  LateFeeCapType,
   ListingKind,
   ListingStatus,
   PropertyType,
@@ -89,7 +90,11 @@ export interface ListingDTO {
   /** Phase 4, listing detail only: the owner's HomeTrust score (null until computed). */
   ownerScore?: { score: number; band: string; lowConfidence: boolean } | null;
   /** Phase 5, listing detail only: the owner's verification badges and rating summary. */
-  ownerTrust?: { badges: string[]; rating: { average: number | null; count: number } };
+  ownerTrust?: { badges: string[]; rating: { average: number | null; count: number } | null };
+  /** Reviews: the home's own star rating from past tenants (search results and detail). */
+  homeRating?: { average: number | null; count: number };
+  /** Reviews: the owner's rating from tenants (search results and detail; owner ratings are public). */
+  ownerRating?: { average: number | null; count: number };
   /** Owner/admin view only: set when HomeLedger took the listing down. */
   takedown?: { at: string; reason: string } | null;
 }
@@ -117,7 +122,8 @@ export interface EnquiryDTO {
   offerKind: "HIGHER_DEPOSIT" | "GUARANTOR" | null;
   offerNote: string | null;
   /** Phase 5, owner lists only: the applicant's verification badges and rating summary. */
-  applicantTrust?: { badges: string[]; rating: { average: number | null; count: number } };
+  /** Rating is null once the viewer may no longer see this tenant's ratings (D5.2: e.g. the enquiry was declined). */
+  applicantTrust?: { badges: string[]; rating: { average: number | null; count: number } | null };
 }
 
 export interface LeaseDTO {
@@ -138,6 +144,10 @@ export interface LeaseDTO {
   escalationBps: number;
   lateFeeGraceDays: number;
   lateFeePerDayPaise: number;
+  /** Owner's late fee cap per invoice (see lateFeeCapFor / lateFeeTermsText in billing contracts). */
+  lateFeeCapType: LateFeeCapType;
+  lateFeeCapBps: number;
+  lateFeeCapPaise: number;
   /** Repair credit cap in force now: the property's override, else the admins' platform default (Phase 3). */
   repairCreditCapBps: number;
   ackHoursUrgent: number;
