@@ -1,5 +1,6 @@
 /* Dev seed: demo users and a few listings. Safe to re-run (upserts users, skips if properties exist). */
 import bcrypt from "bcryptjs";
+import { refreshHomeRatings } from "../modules/reviews/routes";
 import { PaymentMethod, PrismaClient, type Role } from "../generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 
@@ -607,6 +608,32 @@ async function seedPhase5() {
         windowClosesAt: new Date(ended.endedAt!.getTime() + 30 * 24 * H), submittedAt: new Date(now - 2 * 24 * H),
       },
     });
+  }
+  // Reviews: an older tenancy of Asha's with Ravi, rated both ways (visible), with a rating of the home itself.
+  if (oldListing && asha) {
+    const older = await prisma.lease.create({
+      data: {
+        status: "ENDED", listingId: oldListing.id, propertyId: oldListing.propertyId, ownerId: owner.id, tenantId: asha.id,
+        startDate: utcDay(today.getUTCFullYear() - 3, today.getUTCMonth(), 1), endDate: utcDay(today.getUTCFullYear() - 2, today.getUTCMonth(), 1), rentPaise: 26_000_00, depositPaise: 78_000_00,
+        sentAt: new Date(now - 1100 * 24 * H), tenantAcceptedAt: new Date(now - 1099 * 24 * H), endedAt: new Date(now - 730 * 24 * H), moveOutDate: addDays(today, -730),
+      },
+    });
+    const closes = new Date(older.endedAt!.getTime() + 30 * 24 * H);
+    const seen = new Date(now - 720 * 24 * H);
+    await prisma.review.createMany({
+      data: [
+        {
+          kind: "TENANCY", leaseId: older.id, raterId: asha.id, rateeId: owner.id, raterRole: "TENANT", rating: 4, answers: { maintenance: 4, honesty: 5, deposit: 4 },
+          homeRating: 5, homeAnswers: { condition: 5, utilities: 4, area: 5 }, comment: "Exactly as listed, and repairs were sorted within a day or two. Full deposit back in a week.",
+          windowClosesAt: closes, submittedAt: new Date(now - 725 * 24 * H), visibleAt: seen,
+        },
+        {
+          kind: "TENANCY", leaseId: older.id, raterId: owner.id, rateeId: asha.id, raterRole: "OWNER", rating: 4, answers: { payments: 4, care: 5, conduct: 4 },
+          comment: "Looked after the flat well. Two payments were a few days late, both times with notice.", windowClosesAt: closes, submittedAt: new Date(now - 722 * 24 * H), visibleAt: seen,
+        },
+      ],
+    });
+    await refreshHomeRatings([oldListing.propertyId]);
   }
   // Agreements for leases that are live now.
   for (const l of await prisma.lease.findMany({ where: { status: { in: ["ACTIVE", "NOTICE"] }, agreementKey: null }, select: { id: true } })) await generateAgreement(l.id);
