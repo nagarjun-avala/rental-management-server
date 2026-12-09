@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # prisma generate / prisma.config need a DATABASE_URL even when no database is used.
+  DATABASE_URL: postgresql://homeledger:homeledger@localhost:5432/homeledger_test
+  TEST_DATABASE_URL: postgresql://homeledger:homeledger@localhost:5432/homeledger_test
+
+jobs:
+  build:
+    name: Typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      # Render installs with NODE_ENV=production (no devDependencies). Make sure the build still works that way.
+      - name: Build with production dependencies only
+        run: |
+          rm -rf node_modules generated dist
+          NODE_ENV=production npm ci
+          npm run build
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: homeledger
+          POSTGRES_PASSWORD: homeledger
+          POSTGRES_DB: homeledger_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U homeledger"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # test/global-setup.ts runs `prisma db push` against TEST_DATABASE_URL before the suite.
+      - name: Run tests
+        run: npm test
