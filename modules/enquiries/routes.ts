@@ -27,7 +27,7 @@ enquiriesRouter.get("/received", requireRole("OWNER"), async (req, res) => {
     orderBy: { createdAt: "desc" },
   });
   // Phase 5: applicants' verification badges and ratings.
-  const trust = await trustFor(rows.map((r) => r.fromUserId));
+  const trust = await trustFor(rows.map((r) => r.fromUserId), me.sub);
   res.json({ items: rows.map((r) => ({ ...enquiryDTO(r), applicantTrust: trust.get(r.fromUserId) })) });
 });
 

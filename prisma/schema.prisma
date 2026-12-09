@@ -173,6 +173,9 @@ model Property {
   amenities          String[]
   /// Phase 3: owner's override of the platform repair credit cap (basis points of monthly rent per invoice). Null = platform default.
   repairCreditCapBps Int?
+  /// Average of revealed tenant home ratings (reviews.homeRating) across all leases, kept up to date by the reviews module.
+  homeRatingAvg      Float?
+  homeRatingCount    Int          @default(0)
   deletedAt          DateTime?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
@@ -1209,6 +1212,10 @@ model Review {
   /// Category answers, e.g. {"payments": 5, "care": 4, "conduct": 5} (1-5 each).
   answers         Json       @default("{}")
   comment         String?
+  /// TENANCY reviews by the tenant only: the tenant's rating of the home itself (1-5), shown on listing cards.
+  homeRating      Int?
+  /// Home category answers, e.g. {"condition": 4, "utilities": 5, "area": 4}.
+  homeAnswers     Json       @default("{}")
   /// Rater's HomeTrust score when they rated: the rating's weight is raterScore / 900.
   raterScore      Int?
   windowClosesAt  DateTime

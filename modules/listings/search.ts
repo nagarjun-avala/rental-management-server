@@ -21,6 +21,10 @@ export function buildSearch(f: ListingSearch): { where: Prisma.ListingWhereInput
     }
     if (f.petsAllowed) and.push({ petsAllowed: true });
   }
+  if (f.minHomeRating != null) {
+    const rated: Prisma.PropertyWhereInput = { homeRatingAvg: { gte: f.minHomeRating }, homeRatingCount: { gt: 0 } };
+    and.push({ property: f.includeUnrated ? { OR: [rated, { homeRatingCount: 0 }] } : rated });
+  }
   if (f.availableBy) and.push({ availableFrom: { lte: f.availableBy } });
   if (f.q) {
     const contains = { contains: f.q, mode: "insensitive" as const };
@@ -37,7 +41,9 @@ export function buildSearch(f: ListingSearch): { where: Prisma.ListingWhereInput
         ? [{ pricePaise: "desc" }]
         : f.sort === "available_soonest"
           ? [{ availableFrom: "asc" }]
-          : [{ publishedAt: "desc" }];
+          : f.sort === "rating"
+            ? [{ property: { homeRatingAvg: { sort: "desc", nulls: "last" } } }, { property: { homeRatingCount: "desc" } }, { publishedAt: "desc" }]
+            : [{ publishedAt: "desc" }];
   orderBy.push({ id: "asc" }); // stable pagination
   return { where, orderBy };
 }

@@ -136,7 +136,7 @@ const csv = <T extends readonly [string, ...string[]]>(values: T) =>
     .transform((v) => (Array.isArray(v) ? v : v.split(",").filter(Boolean)))
     .pipe(z.array(z.enum(values)));
 
-export const SEARCH_SORTS = ["newest", "price_asc", "price_desc", "available_soonest"] as const;
+export const SEARCH_SORTS = ["newest", "price_asc", "price_desc", "available_soonest", "rating"] as const;
 
 /** Query-string filters for GET /listings. Prices are paise. */
 export const listingSearchSchema = z.object({
@@ -156,6 +156,10 @@ export const listingSearchSchema = z.object({
   qualifies: boolParam.optional(),
   /** Phase 4: same filter with the score given (the tenant app's server-rendered search passes the tenant's own score). */
   qualifyScore: z.coerce.number().int().min(300).max(900).optional(),
+  /** Reviews: only homes whose tenants rated them at least this (1-5). */
+  minHomeRating: z.coerce.number().min(1).max(5).optional(),
+  /** With minHomeRating: also keep homes that have no reviews yet. */
+  includeUnrated: boolParam.optional(),
   sort: z.enum(SEARCH_SORTS).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),

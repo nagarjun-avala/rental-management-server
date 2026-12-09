@@ -44,6 +44,13 @@ export const REVIEW_QUESTIONS: Record<ReviewKind, Record<Role, ReviewQuestion[]>
   },
 };
 
+/** Tenants also rate the home itself at the end of a tenancy (the home's rating shows on listing cards). */
+export const HOME_QUESTIONS: ReviewQuestion[] = [
+  { key: "condition", label: "Condition of the home" },
+  { key: "utilities", label: "Water and power" },
+  { key: "area", label: "Neighbourhood and safety" },
+];
+
 export const reviewInputSchema = z
   .object({
     kind: z.enum(REVIEW_KINDS),
@@ -52,8 +59,12 @@ export const reviewInputSchema = z
     rating: z.number().int().min(1).max(5),
     answers: z.record(z.string().max(32), z.number().int().min(1).max(5)).default({}),
     comment: z.string().trim().max(1000).optional(),
+    /** Tenants, TENANCY only: rating of the home itself. */
+    homeRating: z.number().int().min(1).max(5).optional(),
+    homeAnswers: z.record(z.string().max(32), z.number().int().min(1).max(5)).default({}),
   })
-  .refine((v) => (v.kind === "TICKET") === !!v.ticketId, { message: "Ticket ratings need a ticketId (and only they do)", path: ["ticketId"] });
+  .refine((v) => (v.kind === "TICKET") === !!v.ticketId, { message: "Ticket ratings need a ticketId (and only they do)", path: ["ticketId"] })
+  .refine((v) => v.kind === "TENANCY" || (v.homeRating == null && !Object.keys(v.homeAnswers).length), { message: "Only tenancy ratings rate the home", path: ["homeRating"] });
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 
 export const reviewReportSchema = z.object({ reason: z.string().trim().min(10, "Tell us what's wrong in at least 10 characters").max(1000) });
@@ -70,6 +81,9 @@ export interface PendingReviewDTO {
   /** The other side already rated you (you still can't see it until you rate or the window closes). */
   otherSideDone: boolean;
   questions: ReviewQuestion[];
+  /** Tenants rating a tenancy also rate the home: these questions, plus an overall home rating. */
+  homeQuestions?: ReviewQuestion[];
+  property?: { id: string; title: string };
 }
 
 export interface ReviewDTO {
@@ -80,7 +94,11 @@ export interface ReviewDTO {
   subject: string;
   rating: number;
   answers: Record<string, number>;
-  /** Null when hidden by an admin, or when the viewer may not read comments (D5.2). */
+  /** Tenants' TENANCY reviews only: rating of the home itself. */
+  homeRating: number | null;
+  homeAnswers: Record<string, number>;
+  property: { id: string; title: string };
+  /** Null when hidden by an admin, or when the viewer may not see this person's reviews (D5.2). */
   comment: string | null;
   hasComment: boolean;
   hidden: boolean;
@@ -102,8 +120,34 @@ export interface RatingSummaryDTO {
   count: number;
   /** Average per category question (tenancy reviews). */
   questions: { key: string; label: string; average: number }[];
-  /** D5.2: comments are shown only to people in an active enquiry or lease with this user (and to the user). */
+  /**
+   * D5.2 (Advaith, 2026-12-09): an owner's ratings and comments are public to all tenants. A tenant's ratings and
+   * comments are visible only to the tenant, owners who have leased to them, and owners they have an open enquiry or a
+   * new lease with. When false, average/count/questions/items are empty: other people see nothing, not even stars.
+   */
+  ratingsVisible: boolean;
+  /** Same as ratingsVisible (kept for older clients). */
   commentsVisible: boolean;
+  /** Why the viewer can see a tenant's ratings: "self", "lease", "enquiry" or "public" (owners). Null when hidden. */
+  access: "self" | "public" | "lease" | "enquiry" | null;
+  items: ReviewDTO[];
+}
+
+/** A home's star rating, from its past tenants (reviews.homeRating). Null average = no reviews yet ("New"). */
+export interface HomeRatingDTO {
+  average: number | null;
+  count: number;
+}
+
+/** GET /listings/:id/reviews: reviews of the home behind a listing, by tenants who leased it. Public. */
+export interface HomeReviewsDTO {
+  propertyId: string;
+  title: string;
+  average: number | null;
+  count: number;
+  /** Rating breakdown, 5 stars first: [count of 5s, 4s, 3s, 2s, 1s]. */
+  distribution: number[];
+  questions: { key: string; label: string; average: number }[];
   items: ReviewDTO[];
 }
 
@@ -243,7 +287,8 @@ export const MAX_REFERENCES = 2;
 /** Badges for another user (listing pages, enquiries). */
 export interface TrustBadgesDTO {
   badges: VerificationBadge[];
-  rating: { average: number | null; count: number };
+  /** Null when the viewer may not see this person's ratings (a tenant's ratings, D5.2). */
+  rating: { average: number | null; count: number } | null;
 }
 
 // ---------- Admin KYC ----------
