@@ -328,6 +328,7 @@ async function seedPhase2() {
     await settle(
       await prisma.payment.findUniqueOrThrow({ where: { id: p.id } }),
       `trf_seed${inv.seq}`,
+      0,
       addDays(at, 1),
     );
   }

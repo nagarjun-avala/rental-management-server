@@ -96,7 +96,7 @@ adminPaymentsRouter.get("/stats", async (_req, res) => {
       prisma.payment.count({ where: { status: "PENDING_CONFIRMATION" } }),
       prisma.ledgerEntry.groupBy({ by: ["account"], _sum: { amountPaise: true } }),
       // Self-checks: what the payments table says vs what the ledger says.
-      prisma.payment.aggregate({ where: { channel: "ONLINE", status: { in: ["CAPTURED", "REFUNDED"] } }, _sum: { amountPaise: true } }),
+      prisma.payment.aggregate({ where: { channel: "ONLINE", status: { in: ["CAPTURED", "REFUNDED"] } }, _sum: { amountPaise: true, convenienceFeePaise: true } }),
       prisma.ledgerEntry.aggregate({ where: { account: "GATEWAY_CLEARING", transaction: { kind: "PAYMENT_ONLINE" } }, _sum: { amountPaise: true } }),
       prisma.rentInvoice.aggregate({ where: { status: { not: "VOID" } }, _sum: { totalPaise: true, paidPaise: true } }),
       prisma.ledgerEntry.aggregate({ where: { account: "TENANT_RECEIVABLE" }, _sum: { amountPaise: true } }),
@@ -126,11 +126,12 @@ adminPaymentsRouter.get("/stats", async (_req, res) => {
     pendingConfirmationCount: pending,
     accounts: LEDGER_ACCOUNTS.map((a) => ({ account: a, balancePaise: balances.find((b) => b.account === a)?._sum.amountPaise ?? 0 })),
     checks: [
-      {
-        name: "Online payments match the ledger",
-        ok: (capturedSum._sum.amountPaise ?? 0) === (onlineLedger._sum.amountPaise ?? 0),
-        detail: `Payments ${capturedSum._sum.amountPaise ?? 0} paise, ledger ${onlineLedger._sum.amountPaise ?? 0} paise`,
-      },
+      (() => {
+        // What the gateway charged: the invoice amount plus the convenience fee.
+        const charged = (capturedSum._sum.amountPaise ?? 0) + (capturedSum._sum.convenienceFeePaise ?? 0);
+        const ledger = onlineLedger._sum.amountPaise ?? 0;
+        return { name: "Online payments match the ledger", ok: charged === ledger, detail: `Payments ${charged} paise, ledger ${ledger} paise` };
+      })(),
       {
         name: "Invoices match tenant receivables",
         ok: outstandingByInvoices === receivable,

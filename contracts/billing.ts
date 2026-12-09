@@ -27,7 +27,7 @@ export type TransferStatus = (typeof TRANSFER_STATUSES)[number];
 export const PAYOUT_ACCOUNT_STATUSES = ["PENDING", "ACTIVE", "SUSPENDED"] as const;
 export type PayoutAccountStatus = (typeof PAYOUT_ACCOUNT_STATUSES)[number];
 
-export const LEDGER_ACCOUNTS = ["TENANT_RECEIVABLE", "OWNER_RENT", "DEPOSIT_HELD", "OWNER_RECEIVED", "GATEWAY_CLEARING", "GATEWAY_FEES", "REPAIR_CREDIT", "OWNER_DEDUCTIONS"] as const;
+export const LEDGER_ACCOUNTS = ["TENANT_RECEIVABLE", "OWNER_RENT", "DEPOSIT_HELD", "OWNER_RECEIVED", "GATEWAY_CLEARING", "GATEWAY_FEES", "CONVENIENCE_FEES", "REPAIR_CREDIT", "OWNER_DEDUCTIONS"] as const;
 export type LedgerAccount = (typeof LEDGER_ACCOUNTS)[number];
 
 export const BILLING_LABELS: Record<string, string> = {
@@ -61,6 +61,7 @@ export const BILLING_LABELS: Record<string, string> = {
   OWNER_RECEIVED: "Received by owners",
   GATEWAY_CLEARING: "Gateway clearing",
   GATEWAY_FEES: "Gateway fees",
+  CONVENIENCE_FEES: "Convenience fees",
   INVOICE_ISSUED: "Invoice",
   LATE_FEE: "Late fee",
   INVOICE_VOID: "Invoice voided",
@@ -172,6 +173,10 @@ export interface PaymentDTO {
   status: PaymentStatus;
   amountPaise: number;
   feePaise: number;
+  /** Online only: convenience fee the tenant paid on top of amountPaise. */
+  convenienceFeePaise: number;
+  /** Online only: Route transfer fee. */
+  transferFeePaise: number;
   gateway: string | null;
   gatewayPaymentId: string | null;
   reference: string | null;
@@ -279,7 +284,12 @@ export interface CheckoutDTO {
   paymentId: string;
   gateway: "RAZORPAY" | "MOCK";
   orderId: string;
+  /** What the tenant is charged: invoiceAmountPaise + convenienceFeePaise. */
   amountPaise: number;
+  /** What goes to the invoice (and to the owner). */
+  invoiceAmountPaise: number;
+  /** Covers the gateway's fees, so the owner receives the full invoice amount. */
+  convenienceFeePaise: number;
   currency: "INR";
   /** Razorpay key id (public). Null for the mock gateway. */
   keyId: string | null;

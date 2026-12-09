@@ -26,7 +26,7 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
-import { gateway, mockCheckout } from "./gateway";
+import { convenienceFee, gateway, mockCheckout } from "./gateway";
 import { confirmOffline, markFailed, voidInvoice } from "./service";
 import { invoiceDto, invoiceInclude, payoutAccountDto, paymentDto } from "./serialize";
 import { finishCheckout } from "./webhooks";
@@ -152,14 +152,16 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
   const description = inv.kind === "DEPOSIT" ? `Security deposit, ${inv.lease.property.title}` : `Rent for ${inv.periodStart.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })}, ${inv.lease.property.title}`;
 
   const ttl = new Date(Date.now() - config.CHECKOUT_TTL_MINUTES * 60_000);
+  const fee = convenienceFee(outstanding);
   let payment = await prisma.payment.findFirst({ where: { invoiceId: inv.id, status: "CREATED" } });
-  if (payment && (payment.amountPaise !== outstanding || payment.createdAt < ttl || payment.transferAccount !== payout.linkedAccountId)) {
+  if (payment && (payment.amountPaise !== outstanding || payment.convenienceFeePaise !== fee || payment.createdAt < ttl || payment.transferAccount !== payout.linkedAccountId)) {
     await markFailed(payment, "Replaced by a new checkout");
     payment = null;
   }
   if (!payment) {
     const { orderId } = await g.createOrder({
-      amountPaise: outstanding,
+      amountPaise: outstanding + fee,
+      transferPaise: outstanding,
       receipt: number,
       notes: { invoice: number, lease: inv.leaseId },
       transferTo: payout.linkedAccountId,
@@ -173,6 +175,7 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
           channel: "ONLINE",
           status: "CREATED",
           amountPaise: outstanding,
+          convenienceFeePaise: fee,
           gateway: g.name,
           gatewayOrderId: orderId,
           transferAccount: payout.linkedAccountId,
@@ -187,11 +190,14 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
     paymentId: payment.id,
     gateway: g.name,
     orderId: payment.gatewayOrderId!,
-    amountPaise: payment.amountPaise,
+    amountPaise: payment.amountPaise + payment.convenienceFeePaise,
+    invoiceAmountPaise: payment.amountPaise,
+    convenienceFeePaise: payment.convenienceFeePaise,
     currency: "INR",
     keyId: g.keyId,
     invoiceNumber: number,
-    description,
+    // Razorpay Checkout shows this line, so the tenant sees why the total is above the rent.
+    description: payment.convenienceFeePaise > 0 ? `${description} · incl. ₹${(payment.convenienceFeePaise / 100).toFixed(2)} convenience fee` : description,
     prefill: { name: user.name, email: user.email, contact: user.phone },
   };
   res.status(201).json(out);
@@ -276,7 +282,7 @@ paymentsRouter.post("/:id/mock-complete", requireRole("TENANT"), async (req, res
   if (!isTenant || p.channel !== "ONLINE" || !p.gatewayOrderId) throw forbidden();
   if (p.status !== "CREATED") throw conflict("This checkout is no longer open");
   const { outcome, method } = parse(mockCompleteSchema, req.body);
-  const signed = mockCheckout(p.gatewayOrderId, p.amountPaise, outcome, method);
+  const signed = mockCheckout(p.gatewayOrderId, p.amountPaise + p.convenienceFeePaise, outcome, method);
   if (outcome === "failure") {
     await markFailed(p, "Payment declined by the bank (mock)", signed.razorpay_payment_id);
   } else {

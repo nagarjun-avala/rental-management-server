@@ -42,6 +42,8 @@ export function paymentDto(p: PaymentRow, lease?: { ownerId: string; tenantId: s
     status: p.status,
     amountPaise: p.amountPaise,
     feePaise: p.feePaise,
+    convenienceFeePaise: p.convenienceFeePaise,
+    transferFeePaise: p.transferFeePaise,
     gateway: p.gateway,
     gatewayPaymentId: p.gatewayPaymentId,
     reference: p.reference,

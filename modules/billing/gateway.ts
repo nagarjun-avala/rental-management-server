@@ -22,8 +22,11 @@ export interface Gateway {
   name: "RAZORPAY" | "MOCK";
   /** Public key id for Checkout (null for mock). */
   keyId: string | null;
-  /** With `transferTo`, Razorpay Route moves the whole amount to that linked account once the payment is captured. */
-  createOrder(input: { amountPaise: number; receipt: string; notes: Record<string, string>; transferTo: string }): Promise<{ orderId: string }>;
+  /**
+   * `amountPaise` is what the customer is charged. With `transferTo`, Razorpay Route moves `transferPaise` (the rent,
+   * without the convenience fee) to that linked account once the payment is captured.
+   */
+  createOrder(input: { amountPaise: number; transferPaise: number; receipt: string; notes: Record<string, string>; transferTo: string }): Promise<{ orderId: string }>;
   verifyCheckout(orderId: string, paymentId: string, signature: string): boolean;
   verifyWebhook(rawBody: Buffer, signature: string): boolean;
   fetchPayment(paymentId: string): Promise<GatewayPayment>;
@@ -80,13 +83,13 @@ function razorpay(): Gateway {
   return {
     name: "RAZORPAY",
     keyId,
-    async createOrder({ amountPaise, receipt, notes, transferTo }) {
+    async createOrder({ amountPaise, transferPaise, receipt, notes, transferTo }) {
       const o = await call<{ id: string }>("POST", "/orders", {
         amount: amountPaise,
         currency: "INR",
         receipt: receipt.slice(0, 40),
         notes,
-        transfers: [{ account: transferTo, amount: amountPaise, currency: "INR", notes, linked_account_notes: Object.keys(notes), on_hold: false }],
+        transfers: [{ account: transferTo, amount: transferPaise, currency: "INR", notes, linked_account_notes: Object.keys(notes), on_hold: false }],
       });
       return { orderId: o.id };
     },
@@ -164,6 +167,13 @@ function mock(): Gateway {
 }
 
 export const mockTransferId = () => mockId("trf");
+
+/** Convenience fee on an online payment of `amountPaise` toward an invoice (rounded up to the paisa). */
+export function convenienceFee(amountPaise: number) {
+  return Math.ceil((amountPaise * config.CONVENIENCE_FEE_BPS) / 10_000);
+}
+/** Mock only: Route's 0.25% + 18% GST on a transfer, so the mock ledger looks like Razorpay's. */
+export const mockTransferFee = (amountPaise: number) => Math.round(amountPaise * 0.00295);
 
 let instance: Gateway | null = null;
 export function gateway(): Gateway {

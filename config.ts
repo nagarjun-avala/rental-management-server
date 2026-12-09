@@ -27,6 +27,12 @@ const envSchema = z.object({
   RAZORPAY_API_URL: z.string().url().default("https://api.razorpay.com/v1"),
   /** Signs mock checkouts and mock webhooks. Development and tests only. */
   MOCK_GATEWAY_SECRET: z.string().default("mock-gateway-secret-not-for-production"),
+  /**
+   * Convenience fee added to online payments, in basis points of the amount paid toward the invoice (272 = 2.72%).
+   * The tenant pays it so the owner receives the full rent. 2.72% covers Razorpay's standard 2% + GST on the whole
+   * charge plus Route's 0.25% + GST on the transfer. Raise it if your Razorpay plan charges more. 0 turns it off.
+   */
+  CONVENIENCE_FEE_BPS: z.coerce.number().int().min(0).max(1000).default(272),
   /** Rent invoices are issued this many days before the due date. */
   INVOICE_LEAD_DAYS: z.coerce.number().int().min(0).max(28).default(7),
   /** An unfinished online checkout is abandoned after this many minutes. */

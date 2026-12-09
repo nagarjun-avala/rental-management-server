@@ -535,6 +535,11 @@ model Payment {
   amountPaise      Int
   /// Gateway fee and tax on it, from the gateway (online only).
   feePaise         Int             @default(0)
+  /// Convenience fee the tenant paid on top of amountPaise (online only). amountPaise is what goes to the invoice
+  /// and to the owner; the gateway charged amountPaise + convenienceFeePaise.
+  convenienceFeePaise Int          @default(0)
+  /// Route transfer fee and tax on it, from transfer.processed (online only).
+  transferFeePaise Int             @default(0)
   /// RAZORPAY or MOCK (online only).
   gateway          String?
   gatewayOrderId   String?         @unique
@@ -608,7 +613,8 @@ model PayoutAccount {
 ///  DEPOSIT_HELD       security deposits billed (liability to the tenant)
 ///  OWNER_RECEIVED     money that reached the owner: paid to them directly, or settled to them
 ///  GATEWAY_CLEARING   captured online, not yet settled to the owner
-///  GATEWAY_FEES       gateway fees
+///  GATEWAY_FEES       gateway fees (payment and Route transfer fees)
+///  CONVENIENCE_FEES   convenience fees tenants paid on online payments (platform income, covers GATEWAY_FEES)
 ///  REPAIR_CREDIT      approved tenant-paid repairs the owner still owes the tenant (liability, Phase 3)
 ///  OWNER_DEDUCTIONS   deposit deductions kept by owners at move-out (income, Phase 3)
 enum LedgerAccount {
@@ -618,6 +624,7 @@ enum LedgerAccount {
   OWNER_RECEIVED
   GATEWAY_CLEARING
   GATEWAY_FEES
+  CONVENIENCE_FEES
   REPAIR_CREDIT
   OWNER_DEDUCTIONS
 }

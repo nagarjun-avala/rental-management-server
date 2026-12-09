@@ -231,6 +231,9 @@ async function applyToInvoice(tx: Tx, invoiceId: string, amount: number, paidAt:
  */
 export async function capture(payment: Payment, g: { gatewayPaymentId: string; method: PaymentMethod | null; amountPaise: number; feePaise: number; at?: Date }) {
   const at = g.at ?? new Date();
+  // The gateway charged the invoice amount plus our convenience fee; only the invoice amount pays the invoice.
+  const conv = payment.convenienceFeePaise;
+  const toInvoice = g.amountPaise - conv;
   const ok = await prisma.$transaction(async (tx) => {
     const r = await tx.payment.updateMany({
       where: { id: payment.id, status: { in: ["CREATED", "FAILED"] } },
@@ -238,7 +241,7 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
         status: "CAPTURED",
         gatewayPaymentId: g.gatewayPaymentId,
         method: g.method,
-        amountPaise: g.amountPaise,
+        amountPaise: toInvoice,
         feePaise: g.feePaise,
         paidAt: at,
         failureReason: null,
@@ -246,7 +249,7 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
       },
     });
     if (!r.count) return false; // already captured (or refunded)
-    const inv = await applyToInvoice(tx, payment.invoiceId, g.amountPaise, at);
+    const inv = await applyToInvoice(tx, payment.invoiceId, toInvoice, at);
     await post(tx, {
       idemKey: `payment:${payment.id}:capture`,
       occurredAt: at,
@@ -255,7 +258,9 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
       invoiceId: payment.invoiceId,
       paymentId: payment.id,
       memo: `Paid online · ${invoiceNo(inv.seq)} · ${g.gatewayPaymentId}`,
-      lines: [["GATEWAY_CLEARING", g.amountPaise], ["TENANT_RECEIVABLE", -g.amountPaise]],
+      lines: conv > 0
+        ? [["GATEWAY_CLEARING", g.amountPaise], ["TENANT_RECEIVABLE", -toInvoice], ["CONVENIENCE_FEES", -conv]]
+        : [["GATEWAY_CLEARING", g.amountPaise], ["TENANT_RECEIVABLE", -toInvoice]],
     });
     if (g.feePaise > 0) {
       await post(tx, {
@@ -277,11 +282,11 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
 }
 
 /** Route: the captured money reached the owner's linked account. Idempotent. */
-export async function settle(payment: Payment, transferId: string, at = new Date()) {
+export async function settle(payment: Payment, transferId: string, transferFeePaise = 0, at = new Date()) {
   return prisma.$transaction(async (tx) => {
     const r = await tx.payment.updateMany({
       where: { id: payment.id, status: "CAPTURED", OR: [{ transferStatus: null }, { transferStatus: { in: ["PENDING", "FAILED"] } }] },
-      data: { transferId, transferStatus: "PROCESSED", settledAt: at },
+      data: { transferId, transferStatus: "PROCESSED", settledAt: at, transferFeePaise },
     });
     if (!r.count) return false;
     await post(tx, {
@@ -294,6 +299,18 @@ export async function settle(payment: Payment, transferId: string, at = new Date
       occurredAt: at,
       lines: [["OWNER_RECEIVED", payment.amountPaise], ["GATEWAY_CLEARING", -payment.amountPaise]],
     });
+    if (transferFeePaise > 0) {
+      await post(tx, {
+        idemKey: `payment:${payment.id}:transfer-fee`,
+        kind: "GATEWAY_FEE",
+        leaseId: payment.leaseId,
+        invoiceId: payment.invoiceId,
+        paymentId: payment.id,
+        memo: `Route transfer fee · ${transferId}`,
+        occurredAt: at,
+        lines: [["GATEWAY_FEES", transferFeePaise], ["GATEWAY_CLEARING", -transferFeePaise]],
+      });
+    }
     return true;
   });
 }

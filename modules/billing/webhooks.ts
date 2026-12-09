@@ -8,7 +8,7 @@ import type { Payment } from "../../generated/prisma/client";
 import type { VerifyCheckoutInput } from "../../contracts";
 import { badRequest, conflict } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
-import { gateway, mapMethod, mockTransferId } from "./gateway";
+import { gateway, mapMethod, mockTransferFee, mockTransferId } from "./gateway";
 import { capture, markFailed, settle, transferFailed } from "./service";
 
 /** Verifies a Checkout signature against OUR order id, fetches the payment, and records the capture. */
@@ -25,7 +25,7 @@ export async function finishCheckout(p: Payment, input: VerifyCheckoutInput) {
     await capture(p, { gatewayPaymentId: gp.id, method: gp.method, amountPaise: gp.amountPaise, feePaise: gp.feePaise });
     if (g.name === "MOCK" && p.transferAccount) {
       // The mock has no Route: settle at once, as transfer.processed would.
-      await settle(await prisma.payment.findUniqueOrThrow({ where: { id: p.id } }), mockTransferId());
+      await settle(await prisma.payment.findUniqueOrThrow({ where: { id: p.id } }), mockTransferId(), mockTransferFee(p.amountPaise));
     }
   } else if (gp.status === "failed") {
     await markFailed(p, gp.errorDescription ?? "Payment failed", gp.id);
@@ -37,7 +37,7 @@ type RzpEvent = {
   event: string;
   payload: {
     payment?: { entity: { id: string; order_id: string; amount: number; method: string; fee?: number | null; error_description?: string | null } };
-    transfer?: { entity: { id: string; source: string; recipient: string; amount: number; error?: { description?: string } } };
+    transfer?: { entity: { id: string; source: string; recipient: string; amount: number; fees?: number | null; tax?: number | null; error?: { description?: string | null } } };
   };
 };
 
@@ -63,7 +63,8 @@ async function handle(evt: RzpEvent) {
     if (!p) return;
     // The transfer event can beat payment.captured. Fail so Razorpay retries once the capture is recorded.
     if (p.status === "CREATED" || p.status === "FAILED") throw new Error(`Transfer ${t.id} arrived before payment ${p.id} was captured`);
-    if (evt.event === "transfer.processed") await settle(p, t.id);
+    // Razorpay's `fees` already includes the GST shown separately in `tax` (same as on payments).
+    if (evt.event === "transfer.processed") await settle(p, t.id, t.fees ?? 0);
     else await transferFailed(p, t.id, t.error?.description ?? "unknown reason");
   }
 }

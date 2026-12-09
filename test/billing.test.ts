@@ -86,7 +86,9 @@ describe("billing and payments", () => {
 
     const co = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
     expect(co.status).toBe(201);
-    expect(co.body).toMatchObject({ gateway: "MOCK", amountPaise: inv.outstandingPaise, currency: "INR" });
+    // The tenant pays a 2.72% convenience fee on top, so the owner gets the full rent.
+    const fee = Math.ceil((inv.outstandingPaise * 272) / 10_000);
+    expect(co.body).toMatchObject({ gateway: "MOCK", invoiceAmountPaise: inv.outstandingPaise, convenienceFeePaise: fee, amountPaise: inv.outstandingPaise + fee, currency: "INR" });
     // Same checkout comes back while it's open
     const co2 = await api().post(`/invoices/${inv.id}/checkout`).auth(tenant.token, { type: "bearer" });
     expect(co2.body.paymentId).toBe(co.body.paymentId);
@@ -108,8 +110,14 @@ describe("billing and payments", () => {
     const acc = await prisma.ledgerEntry.groupBy({ by: ["account"], _sum: { amountPaise: true } });
     const bal = (a: string) => acc.find((x) => x.account === a)?._sum.amountPaise ?? 0;
     expect(bal("OWNER_RECEIVED")).toBe(inv.outstandingPaise);
-    expect(bal("GATEWAY_FEES")).toBe(paid.body.payments[0].feePaise);
-    expect(bal("GATEWAY_CLEARING")).toBe(-paid.body.payments[0].feePaise);
+    expect(bal("CONVENIENCE_FEES")).toBe(-fee);
+    expect(paid.body.paidPaise).toBe(inv.outstandingPaise);
+    expect(paid.body.payments[0]).toMatchObject({ amountPaise: inv.outstandingPaise, convenienceFeePaise: fee });
+    expect(paid.body.payments[0].transferFeePaise).toBeGreaterThan(0);
+    // The fee covers Razorpay's payment and transfer fees: what's left in clearing is the platform's, never negative.
+    expect(bal("GATEWAY_CLEARING")).toBeGreaterThanOrEqual(0);
+    expect(bal("GATEWAY_FEES")).toBe(paid.body.payments[0].feePaise + paid.body.payments[0].transferFeePaise);
+    expect(bal("GATEWAY_CLEARING")).toBe(fee - paid.body.payments[0].feePaise - paid.body.payments[0].transferFeePaise);
     await ledgerBalanced();
 
     // Paying again is refused
@@ -243,7 +251,7 @@ describe("billing and payments", () => {
 
     const stats = await api().get("/admin/payments/stats").auth(fin.token, { type: "bearer" });
     expect(stats.body.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
-    expect(stats.body.collectedPaise).toBe(co.body.amountPaise);
+    expect(stats.body.collectedPaise).toBe(co.body.invoiceAmountPaise);
 
     const pid = list.body.items[0].id;
     expect((await api().post(`/admin/payments/${pid}/refund`).auth(sup.token, { type: "bearer" }).send({ reason: "Duplicate" })).status).toBe(403);
@@ -263,7 +271,7 @@ describe("billing and payments", () => {
     const run = await api().post("/admin/payments/billing/run").auth(fin.token, { type: "bearer" });
     expect(run.status).toBe(200);
     const ledger = await api().get("/admin/payments/ledger?account=GATEWAY_FEES").auth(fin.token, { type: "bearer" });
-    expect(ledger.body.items.length).toBe(1);
+    expect(ledger.body.items.length).toBe(2); // payment fee + Route transfer fee
     const overview = await api().get("/admin/stats").auth(fin.token, { type: "bearer" });
     expect(overview.body.rent).toBeTruthy();
   });
