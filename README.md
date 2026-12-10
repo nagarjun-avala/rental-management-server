@@ -74,7 +74,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `RESEND_API_KEY` | empty | Resend API key (instead of SMTP) |
 | `EMAIL_SWEEP_SECONDS` | `30` | How often the API sends queued emails and retries. `0` leaves sending to the worker |
 | `LOG_LEVEL` | `info` (`silent` in tests) | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
-| `LOG_PRETTY` | on in development | Set `false` to get raw JSON lines in development too |
+| `LOG_PRETTY` | on in development | Colored, readable lines in development (needs the `pino-pretty` devDependency). Set `false` to get raw JSON lines in development too. `NO_COLOR=1` keeps the readable format without colors |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
 
 ## Email notifications
