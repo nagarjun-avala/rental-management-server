@@ -15,6 +15,8 @@ import type { Lease, Prisma, RentInvoice } from "../../generated/prisma/client";
 import { creditCapPaise, invoiceNo, type LeaseCreditDTO } from "../../contracts";
 import { post } from "../../lib/ledger";
 import { prisma } from "../../lib/prisma";
+import { config } from "../../config";
+import { memoLocal } from "../../lib/cache";
 import { escalatedRent } from "../billing/schedule";
 import { istToday } from "../../lib/dates";
 
@@ -75,10 +77,16 @@ export const monthlyRentFor = (lease: Pick<Lease, "rentPaise" | "escalationBps" 
 
 export const DEFAULT_CAP_BPS = 3000;
 
-/** The platform's default cap (admins set it). */
+export const PLATFORM_SETTINGS_KEY = "settings:platform";
+
+/**
+ * The platform's default cap (admins set it). Plain reads come from a short in-memory cache (cleared when an admin
+ * changes the setting); reads inside a transaction (invoices, credits) always go to the database.
+ */
 export async function platformCapBps(tx: Tx | typeof prisma = prisma) {
-  const s = await tx.platformSettings.findUnique({ where: { id: 1 } });
-  return s?.repairCreditCapBps ?? DEFAULT_CAP_BPS;
+  const read = async () => (await tx.platformSettings.findUnique({ where: { id: 1 } }))?.repairCreditCapBps ?? DEFAULT_CAP_BPS;
+  if (tx !== prisma) return read();
+  return memoLocal(PLATFORM_SETTINGS_KEY, config.CACHE_SETTINGS_TTL_SECONDS, read);
 }
 
 /** The cap in force for a property: the owner's override, else the platform default. */

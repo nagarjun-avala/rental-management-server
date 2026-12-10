@@ -4,8 +4,11 @@
  */
 import { Router } from "express";
 import { platformSettingsSchema, type PlatformSettingsDTO } from "../../contracts";
+import { forgetLocal, invalidateNamespace } from "../../lib/cache";
 import { parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { PLATFORM_SETTINGS_KEY } from "../maintenance/credit";
+import { LISTING_NS } from "../listings/cache";
 import { recordAudit } from "./audit";
 import { currentAdmin, requirePermission } from "./guard";
 
@@ -38,5 +41,8 @@ adminSettingsRouter.put("/", requirePermission("settings.manage"), async (req, r
       note: `${before.repairCreditCapBps / 100}% → ${input.repairCreditCapBps / 100}% of monthly rent per invoice`,
     });
   });
+  // Listing pages show the repair credit cap in force, which falls back to this default.
+  await forgetLocal(PLATFORM_SETTINGS_KEY);
+  await invalidateNamespace(LISTING_NS);
   res.json(await dto());
 });

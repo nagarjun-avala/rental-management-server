@@ -78,7 +78,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
 | `INVOICE_LEAD_DAYS` | `7` | Rent invoices are issued this many days before they're due |
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
-| `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker only) |
+| `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
 | `TENANT_APP_URL`, `OWNER_APP_URL` | `http://localhost:3000`, `http://localhost:3001` | App addresses used for links in emails |
 | `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
@@ -89,6 +89,11 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `RESEND_API_KEY` | empty | Resend API key (instead of SMTP) |
 | `EMAIL_SWEEP_SECONDS` | `30` | How often the API sends queued emails and retries. `0` leaves sending to the worker |
 | `LOG_LEVEL` | `info` (`silent` in tests) | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
+| `CACHE_DRIVER` | `auto` | `auto` (Redis when `REDIS_URL` is set, else in-process memory; off in tests), `redis`, `memory` or `none` |
+| `CACHE_SETTINGS_TTL_SECONDS` | `60` | Platform settings (in-process memory). `0` turns this cache off |
+| `CACHE_SEARCH_TTL_SECONDS` | `30` | Public listing search pages. `0` turns this cache off |
+| `CACHE_LISTING_TTL_SECONDS` | `60` | Public listing pages. `0` turns this cache off |
+| `CACHE_SCORE_TTL_SECONDS` | `60` | HomeTrust score reads. `0` turns this cache off |
 | `LOG_PRETTY` | on in development | Colored, readable lines in development (needs the `pino-pretty` devDependency). Set `false` to get raw JSON lines in development too. `NO_COLOR=1` keeps the readable format without colors |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
 
@@ -100,6 +105,22 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - Rent reminders come from the daily billing run: rent due in 3 days and rent overdue (tenant and owner), once per invoice (`rent_invoices.dueSoonSentAt` / `overdueSentAt`). New invoices, payments received, payments waiting for the owner, confirmed and rejected payments, lease sent/accepted/declined/notice/ended, listing takedowns and account disable/enable also notify.
 - Disabled accounts only get `account.*` emails.
 - With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
+
+## Caching
+
+`lib/cache.ts` keeps short-lived copies of hot reads so they skip the database. The database stays the source of truth.
+
+| What | Where | TTL | Cleared when |
+|---|---|---|---|
+| Platform settings (repair credit cap default) | memory of each process | 60s | an admin saves settings (`PUT /admin/settings`) |
+| Public search (`GET /listings`), keyed by the filters and, for "homes I qualify for", the score used | Redis or memory | 30s | a listing is created, edited or changes status; a property is edited, deleted or its photos or credit cap change; an admin takes a listing down or restores it; a lease lets or ends; home ratings are revealed; platform settings change |
+| Listing page (`GET /listings/:id`) as anyone but its owner sees it | Redis or memory | 60s | same as search |
+| HomeTrust score (`GET /scores/me`, the owner's view of a tenant, admin view) | Redis or memory | 60s | the user's score is recomputed (every new or voided score event goes through it) |
+
+- **Optional:** if Redis is down or unreachable, requests read the database (a warning is logged once per outage); a cache problem never fails a request. With no `REDIS_URL` it uses memory, which is per process (fine for one Render instance; the worker's changes then reach the API within the TTL).
+- **Never cached:** money, ledger, invoices, payments, anything private or viewer-specific. The owner of a listing always gets a fresh read, and consent checks (tenant score sharing, review visibility) run on every request before any cached data is used.
+- **Debugging:** `GET /listings` and `GET /listings/:id` return `X-Cache: HIT` or `MISS`. `LOG_LEVEL=debug` logs every hit, miss and invalidation.
+- **Adding a cache:** wrap the read in `cached(key, ttl, load, namespace)` and call `invalidateNamespace(namespace)` (or a helper like `invalidateListings()`) after every write that changes it.
 
 ## Logging
 
@@ -210,7 +231,7 @@ createdb homeledger_test      # once
 npm test
 ```
 
-Tests run `prisma db push` and then apply `prisma/safeguards.sql` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis.
+Tests run `prisma db push` and then apply `prisma/safeguards.sql` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis. Caching is off in tests except in `test/cache.test.ts`, which also runs against a real Redis when `TEST_REDIS_URL` is set (e.g. `TEST_REDIS_URL=redis://localhost:6379 npm test`).
 
 ## Payments (Phase 2)
 

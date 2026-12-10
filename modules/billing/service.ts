@@ -4,6 +4,7 @@
  * to the double-entry ledger in the same database transaction as the invoice/payment change.
  */
 import { Prisma, type Lease, type Payment, type PaymentMethod, type RentInvoice } from "../../generated/prisma/client";
+import { invalidateListings } from "../listings/cache";
 import { billingLabel, invoiceNo, lateFeeCapFor, type BillingRunResultDTO } from "../../contracts";
 import { config } from "../../config";
 import { addDays, istToday, ymd } from "../../lib/dates";
@@ -193,6 +194,7 @@ export async function endFinishedLeases(asOf = istToday()): Promise<number> {
     if (r.count) {
       n++;
       await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
+      await invalidateListings();
     }
   }
   return n;

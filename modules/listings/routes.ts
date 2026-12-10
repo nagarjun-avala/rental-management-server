@@ -18,6 +18,9 @@ import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { authUser, optionalAuth, requireAuth, requireRole } from "../../middleware/auth";
 import { enquiryDTO, enquiryInclude } from "../enquiries/serialize";
+import { cached, keyOf } from "../../lib/cache";
+import { config } from "../../config";
+import { invalidateListings, LISTING_NS, SEARCH_NS } from "./cache";
 import { buildSearch } from "./search";
 import { listingDTO, listingInclude } from "./serialize";
 import { z } from "zod";
@@ -53,23 +56,29 @@ listingsRouter.get("/", optionalAuth, async (req, res) => {
   const f = parse(listingSearchSchema, req.query);
   const { where, orderBy } = buildSearch(f);
   // Phase 4: "only homes I qualify for" uses the signed-in tenant's own score (no score yet = homes with no minimum).
+  let mine: number | null | undefined;
   if ((f.qualifies || f.qualifyScore) && f.kind === "RENT") {
     const u = !f.qualifyScore && req.auth?.role === "TENANT" ? await prisma.user.findUnique({ where: { id: req.auth.sub }, select: { trustScore: true } }) : null;
-    const mine = f.qualifyScore ?? u?.trustScore ?? null;
+    mine = f.qualifyScore ?? u?.trustScore ?? null;
     (where.AND as Prisma.ListingWhereInput[]).push(mine == null ? { minScore: null } : { OR: [{ minScore: null }, { minScore: { lte: mine } }] });
   }
-  // Two plain reads; no transaction needed (a transaction holds one connection for
-  // BEGIN/count/findMany/COMMIT and must win a connection within maxWait).
-  const [total, rows] = await Promise.all([
-    prisma.listing.count({ where }),
-    prisma.listing.findMany({ where, orderBy, include: listingInclude, skip: (f.page - 1) * f.pageSize, take: f.pageSize }),
-  ]);
-  // Reviews: the home's own rating and the owner's rating on every card (owner ratings are public, D5.2).
-  const ownerRatings = await ratingSummary([...new Set(rows.map((l) => l.property.ownerId))]);
-  const items = await Promise.all(
-    rows.map(async (l) => ({ ...(await listingDTO(l)), homeRating: homeRatingOf(l.property), ownerRating: ownerRatings.get(l.property.ownerId) ?? { average: null, count: 0 } })),
-  );
-  res.json({ items, page: f.page, pageSize: f.pageSize, total });
+  // The page is the same for everyone who sends these filters (and qualifies with the same score), so it is cached
+  // by those alone: no user ID in the key, nothing viewer-specific in the body.
+  const { value, hit } = await cached(keyOf({ f, mine }), config.CACHE_SEARCH_TTL_SECONDS, async () => {
+    // Two plain reads; no transaction needed (a transaction holds one connection for
+    // BEGIN/count/findMany/COMMIT and must win a connection within maxWait).
+    const [total, rows] = await Promise.all([
+      prisma.listing.count({ where }),
+      prisma.listing.findMany({ where, orderBy, include: listingInclude, skip: (f.page - 1) * f.pageSize, take: f.pageSize }),
+    ]);
+    // Reviews: the home's own rating and the owner's rating on every card (owner ratings are public, D5.2).
+    const ownerRatings = await ratingSummary([...new Set(rows.map((l) => l.property.ownerId))]);
+    const items = await Promise.all(
+      rows.map(async (l) => ({ ...(await listingDTO(l)), homeRating: homeRatingOf(l.property), ownerRating: ownerRatings.get(l.property.ownerId) ?? { average: null, count: 0 } })),
+    );
+    return { items, page: f.page, pageSize: f.pageSize, total };
+  }, SEARCH_NS);
+  res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
 });
 
 // ---------- Owner: my listings ----------
@@ -89,22 +98,43 @@ listingsRouter.get("/mine", requireAuth, requireRole("OWNER"), async (req, res) 
   });
 });
 
-listingsRouter.get("/:id", optionalAuth, async (req, res) => {
-  const l = await loadListing(param(req, "id"));
-  const me = req.auth;
-  const isOwner = !!me && l.property.ownerId === me.sub;
-  // Non-owners can see live listings, plus LET/SOLD ones so old links show "no longer available".
-  if (!isOwner && !["ACTIVE", "LET", "SOLD"].includes(l.status)) throw notFound("Listing");
+/** The listing page as anyone but its owner sees it. Undefined (not cached) when it is not public. */
+async function publicDetail(l: Awaited<ReturnType<typeof loadListing>>, viewerId: string | undefined, isOwner: boolean) {
   const dto = await listingDTO(l, isOwner);
   if (l.kind === "RENT") dto.repairCreditCapBps = (await effectiveCapBps(prisma, l.propertyId)).bps;
   // Phase 4: tenants see the owner's HomeTrust score on the listing (owner scores are about how they let homes).
   const owner = await prisma.user.findUnique({ where: { id: l.property.ownerId }, select: { trustScore: true, trustConfidence: true } });
   dto.ownerScore = owner?.trustScore != null ? { score: owner.trustScore, band: scoreBandOf(owner.trustScore), lowConfidence: (owner.trustConfidence ?? 0) < HTS_MODEL.lowConfidence } : null;
   // Phase 5: "ID verified owner", "Ownership verified" and the owner's rating.
-  dto.ownerTrust = (await trustFor([l.property.ownerId], me?.sub)).get(l.property.ownerId);
+  // Owner ratings are public (D5.2), so for anyone but the owner this does not depend on who is asking.
+  dto.ownerTrust = (await trustFor([l.property.ownerId], viewerId)).get(l.property.ownerId);
   dto.ownerRating = dto.ownerTrust?.rating ?? { average: null, count: 0 };
   dto.homeRating = homeRatingOf(l.property);
-  res.json(dto);
+  return dto;
+}
+
+const PUBLIC_STATUSES: ListingStatus[] = ["ACTIVE", "LET", "SOLD"];
+
+listingsRouter.get("/:id", optionalAuth, async (req, res) => {
+  const id = param(req, "id");
+  const me = req.auth;
+  type Entry = { ownerId: string; body: Awaited<ReturnType<typeof publicDetail>> };
+  let loaded: Awaited<ReturnType<typeof loadListing>> | undefined;
+  // Cached only as a non-owner sees a public listing; built without a viewer so nothing personal is stored.
+  const { value, hit } = await cached<Entry | undefined>(id, config.CACHE_LISTING_TTL_SECONDS, async () => {
+    loaded = await loadListing(id);
+    if (!PUBLIC_STATUSES.includes(loaded.status)) return undefined;
+    return { ownerId: loaded.property.ownerId, body: await publicDetail(loaded, undefined, false) };
+  }, LISTING_NS);
+  const isOwner = !!me && (value ? value.ownerId === me.sub : loaded?.property.ownerId === me.sub);
+  if (value && !isOwner) {
+    res.set("X-Cache", hit ? "HIT" : "MISS").json(value.body);
+    return;
+  }
+  const l = loaded ?? (await loadListing(id));
+  // Non-owners can see live listings, plus LET/SOLD ones so old links show "no longer available".
+  if (!isOwner && !PUBLIC_STATUSES.includes(l.status)) throw notFound("Listing");
+  res.json(await publicDetail(l, me?.sub, isOwner));
 });
 
 /** Reviews of the home behind a listing, by its past tenants. Public, like the listing. */
@@ -153,6 +183,7 @@ listingsRouter.post("/", requireAuth, requireRole("OWNER"), async (req, res) => 
     },
     include: listingInclude,
   });
+  await invalidateListings();
   res.status(201).json(await listingDTO(l, true));
 });
 
@@ -173,6 +204,7 @@ listingsRouter.patch("/:id", requireAuth, requireRole("OWNER"), async (req, res)
     data: { ...rest, salePricePaise: salePricePaise != null ? BigInt(salePricePaise) : undefined, pricePaise },
     include: listingInclude,
   });
+  await invalidateListings();
   res.json(await listingDTO(updated, true));
 });
 
@@ -196,6 +228,7 @@ listingsRouter.post("/:id/status", requireAuth, requireRole("OWNER"), async (req
     data: { status, publishedAt: status === "ACTIVE" && !l.publishedAt ? new Date() : undefined },
     include: listingInclude,
   });
+  await invalidateListings();
   res.json(await listingDTO(updated, true));
 });
 
