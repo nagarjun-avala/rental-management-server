@@ -15,6 +15,8 @@ import {
   type ScoreEventDTO,
   type ScoreHistoryDTO,
 } from "../../contracts";
+import { config } from "../../config";
+import { cached, invalidateNamespace } from "../../lib/cache";
 import { logger } from "../../lib/logger";
 import { prisma } from "../../lib/prisma";
 import { computeScore, eventImpacts, type EngineEvent, type EngineResult } from "./engine";
@@ -105,6 +107,7 @@ export async function recomputeUser(userId: string, now = new Date()): Promise<S
     });
   }
   await prisma.user.update({ where: { id: userId }, data: { trustScore: r.score, trustConfidence: r.confidence, trustScoreAt: now } });
+  await invalidateScores(userId);
   const old = await prisma.scoreSnapshot.findFirst({ where: { userId, computedAt: { lte: new Date(now.getTime() - 90 * DAY) } }, orderBy: { computedAt: "desc" } });
   return toDTO(userId, user.role, r, now, old ? r.score - old.score : null);
 }
@@ -160,8 +163,25 @@ export async function refreshScores(...userIds: (string | null | undefined)[]) {
   }
 }
 
-/** Score for display: computed live from events (cheap), with the 3-month change from snapshots. */
-export async function currentScore(userId: string, role: Role, now = new Date()): Promise<ScoreDTO> {
+/** Each user's displayed score is cached under its own namespace; recording or voiding events clears it. */
+const scoreNs = (userId: string) => `score:${userId}`;
+
+/** Call after a user's score events change outside refreshUser(). Never throws. */
+export function invalidateScores(...userIds: (string | null | undefined)[]) {
+  return invalidateNamespace(...new Set(userIds.filter((x): x is string => !!x).map(scoreNs)));
+}
+
+/**
+ * Score for display, with the 3-month change from snapshots. Served from a short cache (CACHE_SCORE_TTL_SECONDS)
+ * that refreshUser()/recomputeUser() clear whenever events are recorded or voided; on a miss it is computed from
+ * the live events. Pass now to compute for a given moment (no cache).
+ */
+export async function currentScore(userId: string, role: Role, now?: Date): Promise<ScoreDTO> {
+  if (now) return computeCurrentScore(userId, role, now);
+  return (await cached(`dto:${role}`, config.CACHE_SCORE_TTL_SECONDS, () => computeCurrentScore(userId, role, new Date()), scoreNs(userId))).value;
+}
+
+async function computeCurrentScore(userId: string, role: Role, now: Date): Promise<ScoreDTO> {
   const events = await liveEvents(userId);
   const r = computeScore(role, events.map(toEngine), now);
   const old = await prisma.scoreSnapshot.findFirst({ where: { userId, computedAt: { lte: new Date(now.getTime() - 90 * DAY) } }, orderBy: { computedAt: "desc" } });

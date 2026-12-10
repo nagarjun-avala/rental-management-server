@@ -1,5 +1,6 @@
 import { Router, type Request } from "express";
 import { Prisma, type LeaseStatus } from "../../generated/prisma/client";
+import { invalidateListings } from "../listings/cache";
 import { z } from "zod";
 import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPES, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
@@ -261,6 +262,7 @@ leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
   const out = await transition(l, ["ACTIVE", "NOTICE"], { status: "ENDED", endedAt: new Date() });
   // The tenancy is over: retire the LET listing so the owner can relist, and cancel unpaid rent for later months.
   await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
+  await invalidateListings();
   await voidInvoicesAfter(l.id, istToday(), "Lease ended");
   await notify({ userId: l.tenantId, type: "lease.ended", title: `${l.owner.name} ended the lease for ${l.property.title}`, body: "Rent for later months was cancelled. Next comes the move-out inspection and your deposit refund.", link: `/leases/${l.id}` });
   res.json(out);
@@ -284,6 +286,7 @@ leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
     prisma.listing.update({ where: { id: l.listingId }, data: { status: "LET" } }),
     prisma.enquiry.updateMany({ where: { listingId: l.listingId, status: { in: ["NEW", "RESPONDED", "SHORTLISTED"] } }, data: { status: "CLOSED" } }),
   ]);
+  await invalidateListings();
   // Phase 2: issue the deposit invoice and any rent already due.
   await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: l.id } }));
   // Phase 5: the rental agreement PDF both sides can download.

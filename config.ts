@@ -77,6 +77,16 @@ const envSchema = z.object({
   RESEND_API_URL: z.string().url().default("https://api.resend.com"),
   /** How often the API process sends queued emails, in seconds (the worker does too). 0 = only the worker sends. */
   EMAIL_SWEEP_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
+  /**
+   * Read cache (lib/cache.ts). "auto": redis when REDIS_URL is set, else memory (this process only); off in tests.
+   * If Redis is unreachable, requests read the database. Money, ledger and invoice reads are never cached.
+   */
+  CACHE_DRIVER: z.enum(["auto", "redis", "memory", "none"]).default("auto").or(z.literal("").transform(() => "auto" as const)),
+  /** Seconds each cache keeps an entry. 0 turns that cache off. */
+  CACHE_SETTINGS_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
+  CACHE_SEARCH_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
+  CACHE_LISTING_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
+  CACHE_SCORE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
   /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });

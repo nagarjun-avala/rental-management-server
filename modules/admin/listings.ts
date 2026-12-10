@@ -1,5 +1,7 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client";
+import { invalidateListings } from "../listings/cache";
+import { invalidateScores } from "../scores/service";
 import {
   adminCan,
   adminListingsQuerySchema,
@@ -163,6 +165,7 @@ adminListingsRouter.post("/:id/takedown", requirePermission("listings.moderate")
     });
     await recordAudit(tx, req, { action: "listing.takedown", targetType: "listing", targetId: id, targetLabel: l.title, reason: input.reason, note: input.note });
   });
+  await invalidateListings();
   const owner = await prisma.property.findUnique({ where: { id: l.propertyId }, select: { ownerId: true } });
   if (owner) {
     await notify({
@@ -196,7 +199,10 @@ adminListingsRouter.post("/:id/restore", requirePermission("listings.moderate"),
     });
     await recordAudit(tx, req, { action: "listing.restore", targetType: "listing", targetId: id, targetLabel: l.title, note });
   });
+  await invalidateListings();
   const owner = await prisma.property.findUnique({ where: { id: l.propertyId }, select: { ownerId: true } });
+  // The voided takedown events change the owner's score; the refresh after this request recomputes it.
+  await invalidateScores(owner?.ownerId);
   if (owner) {
     await notify({ userId: owner.ownerId, type: "listing.restored", title: `Your listing "${l.title}" is back`, body: "It's paused. Make it live again from the listing page when you're ready.", link: `/listings/${id}` });
   }

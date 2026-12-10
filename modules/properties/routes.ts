@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { Router, type Request } from "express";
+import { invalidateListings } from "../listings/cache";
 import {
   photoReorderSchema,
   photoUploadRequestSchema,
@@ -55,6 +56,7 @@ propertiesRouter.patch("/:id", async (req, res) => {
   const p = await ownedProperty(req, param(req, "id"));
   const input = parse(propertyUpdateSchema, req.body);
   const updated = await prisma.property.update({ where: { id: p.id }, data: input, include: { photos: true } });
+  await invalidateListings();
   res.json(await propertyDTO(updated));
 });
 
@@ -66,6 +68,7 @@ propertiesRouter.delete("/:id", async (req, res) => {
     prisma.listing.updateMany({ where: { propertyId: p.id, status: { in: ["DRAFT", "ACTIVE", "PAUSED"] } }, data: { status: "ARCHIVED" } }),
     prisma.property.update({ where: { id: p.id }, data: { deletedAt: new Date() } }),
   ]);
+  await invalidateListings();
   res.status(204).end();
 });
 
@@ -85,6 +88,7 @@ propertiesRouter.put("/:id/repair-credit-cap", async (req, res) => {
   const p = await ownedProperty(req, param(req, "id"));
   const { repairCreditCapBps } = parse(propertyCapSchema, req.body);
   await prisma.property.update({ where: { id: p.id }, data: { repairCreditCapBps } });
+  await invalidateListings();
   res.json(await capDto(p.id, repairCreditCapBps));
 });
 
@@ -119,6 +123,7 @@ propertiesRouter.post("/:id/photos/:photoId/confirm", async (req, res) => {
   const size = await storage.head(photo.storageKey);
   if (size == null) throw badRequest("Upload not found. Upload the file before confirming.");
   await prisma.propertyPhoto.update({ where: { id: photo.id }, data: { status: "READY", sizeBytes: size } });
+  await invalidateListings();
   const fresh = await prisma.property.findUniqueOrThrow({ where: { id: p.id }, include: { photos: true } });
   res.json(await propertyDTO(fresh));
 });
@@ -129,6 +134,7 @@ propertiesRouter.put("/:id/photos/order", async (req, res) => {
   const owned = new Set(p.photos.map((ph) => ph.id));
   if (photoIds.some((pid) => !owned.has(pid))) throw badRequest("Unknown photo id");
   await prisma.$transaction(photoIds.map((pid, i) => prisma.propertyPhoto.update({ where: { id: pid }, data: { sortOrder: i } })));
+  await invalidateListings();
   const fresh = await prisma.property.findUniqueOrThrow({ where: { id: p.id }, include: { photos: true } });
   res.json(await propertyDTO(fresh));
 });
@@ -138,6 +144,7 @@ propertiesRouter.delete("/:id/photos/:photoId", async (req, res) => {
   const photo = p.photos.find((ph) => ph.id === param(req, "photoId"));
   if (!photo) throw notFound("Photo");
   await prisma.propertyPhoto.delete({ where: { id: photo.id } });
+  await invalidateListings();
   await storage.remove(photo.storageKey).catch(() => undefined);
   res.status(204).end();
 });
