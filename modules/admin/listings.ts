@@ -1,16 +1,20 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client";
+import { invalidateListings } from "../listings/cache";
+import { invalidateScores } from "../scores/service";
 import {
   adminCan,
   adminListingsQuerySchema,
   adminNoteSchema,
   adminTakedownSchema,
+  moderationLabel,
   type AdminListingDetailDTO,
   type AdminListingListDTO,
   type AdminListingRowDTO,
 } from "../../contracts";
 import { conflict, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
+import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { storage } from "../../lib/storage";
 import { listingDTO, listingInclude } from "../listings/serialize";
@@ -161,6 +165,17 @@ adminListingsRouter.post("/:id/takedown", requirePermission("listings.moderate")
     });
     await recordAudit(tx, req, { action: "listing.takedown", targetType: "listing", targetId: id, targetLabel: l.title, reason: input.reason, note: input.note });
   });
+  await invalidateListings();
+  const owner = await prisma.property.findUnique({ where: { id: l.propertyId }, select: { ownerId: true } });
+  if (owner) {
+    await notify({
+      userId: owner.ownerId,
+      type: "listing.taken_down",
+      title: `HomeLedger took down your listing "${l.title}"`,
+      body: `Reason: ${moderationLabel(input.reason)}. Tenants can't see it now. Fix the listing and contact HomeLedger support if you think this is a mistake.`,
+      link: `/listings/${id}`,
+    });
+  }
   res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));
 });
 
@@ -184,6 +199,13 @@ adminListingsRouter.post("/:id/restore", requirePermission("listings.moderate"),
     });
     await recordAudit(tx, req, { action: "listing.restore", targetType: "listing", targetId: id, targetLabel: l.title, note });
   });
+  await invalidateListings();
+  const owner = await prisma.property.findUnique({ where: { id: l.propertyId }, select: { ownerId: true } });
+  // The voided takedown events change the owner's score; the refresh after this request recomputes it.
+  await invalidateScores(owner?.ownerId);
+  if (owner) {
+    await notify({ userId: owner.ownerId, type: "listing.restored", title: `Your listing "${l.title}" is back`, body: "It's paused. Make it live again from the listing page when you're ready.", link: `/listings/${id}` });
+  }
   res.json(await loadDetail(id, adminCan(req.admin!.role, "audit.read")));
 });
 

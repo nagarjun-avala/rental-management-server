@@ -12,6 +12,7 @@
  * ends, 14 after a ticket is confirmed). Only revealed ratings feed HomeTrust.
  */
 import { Router } from "express";
+import { invalidateListings } from "../listings/cache";
 import { Prisma, type Role } from "../../generated/prisma/client";
 import {
   HOME_QUESTIONS,
@@ -99,6 +100,7 @@ export async function refreshHomeRatings(propertyIds: string[]) {
     });
     await prisma.property.update({ where: { id: propertyId }, data: { homeRatingAvg: agg._avg.homeRating, homeRatingCount: agg._count.homeRating } });
   }
+  if (propertyIds.length) await invalidateListings();
 }
 
 export const homeRatingOf = (p: { homeRatingAvg: number | null; homeRatingCount: number }) => ({

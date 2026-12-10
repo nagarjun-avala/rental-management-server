@@ -1,12 +1,19 @@
 import "dotenv/config";
 import { config } from "./config";
 import { createApp } from "./app";
+import { cacheEnabled } from "./lib/cache";
+import { startEmailSender } from "./lib/email-outbox";
 import { logger } from "./lib/logger";
 import { prisma, warmUpDatabase } from "./lib/prisma";
 
 const server = createApp().listen(config.PORT, () => {
   logger.info({ port: config.PORT }, `HomeLedger API listening on :${config.PORT}`);
   void warmUpDatabase();
+  // Read cache: connect now (Redis) so the first requests can use it.
+  cacheEnabled();
+  // Emails: sends queued notification emails (also done by the worker; either alone is enough).
+  startEmailSender(config.EMAIL_SWEEP_SECONDS);
+  logger.info({ driver: config.emailDriver, everySeconds: config.EMAIL_SWEEP_SECONDS }, `Email notifications: ${config.emailDriver === "none" ? "off (no provider set)" : config.emailDriver}`);
 });
 
 async function shutdown(signal: NodeJS.Signals) {

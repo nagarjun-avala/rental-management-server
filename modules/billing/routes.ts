@@ -37,6 +37,7 @@ import { convenienceFee, gateway, mockCheckout } from "./gateway";
 import { confirmOffline, markFailed, voidInvoice } from "./service";
 import { invoiceDto, invoiceInclude, payoutAccountDto, paymentDto } from "./serialize";
 import { finishCheckout } from "./webhooks";
+import { notifyPaymentConfirmed, notifyPaymentRejected, notifyPaymentReported } from "./notifications";
 
 function proofKeyFor(leaseId: string, contentType: string) {
   const ext = contentType === "application/pdf" ? "pdf" : contentType.split("/")[1]!.replace("jpeg", "jpg");
@@ -278,6 +279,8 @@ invoicesRouter.post("/:id/offline", async (req, res) => {
     if (isOwner) await confirmOffline(tx, p);
     return p;
   });
+  if (isOwner) await notifyPaymentConfirmed(payment.id, true);
+  else await notifyPaymentReported(payment.id);
   const fresh = await prisma.rentInvoice.findUniqueOrThrow({ where: { id: inv.id }, include: invoiceInclude });
   res.status(201).json({ payment: paymentDto(await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } }), inv.lease), invoice: invoiceDto(fresh) });
 });
@@ -354,6 +357,7 @@ paymentsRouter.post("/:id/confirm", requireRole("OWNER"), async (req, res) => {
   if (p.amountPaise > inv.totalPaise - inv.paidPaise) throw conflict("This would pay more than is left on the invoice. Reject it and ask the tenant to record the right amount.");
   const ok = await prisma.$transaction((tx) => confirmOffline(tx, p));
   if (!ok) throw conflict("This payment changed. Refresh and try again.");
+  await notifyPaymentConfirmed(p.id);
   res.json(await invoiceFor(p.id));
 });
 
@@ -363,6 +367,7 @@ paymentsRouter.post("/:id/reject", requireRole("OWNER"), async (req, res) => {
   const { reason } = parse(rejectPaymentSchema, req.body);
   const r = await prisma.payment.updateMany({ where: { id: p.id, status: "PENDING_CONFIRMATION" }, data: { status: "REJECTED", rejectReason: reason } });
   if (!r.count) throw conflict("This payment isn't waiting for confirmation");
+  await notifyPaymentRejected(p.id);
   res.json(await invoiceFor(p.id));
 });
 

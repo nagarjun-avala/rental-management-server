@@ -1,19 +1,34 @@
 # HomeLedger server
 
-The REST API behind the tenant, owner and admin apps. Express 5 (TypeScript), PostgreSQL through Prisma 6.19, photos in S3-compatible storage (or local disk in development), rent payments through Razorpay (or a mock gateway in development), and a BullMQ worker on Redis for daily billing. Part of the [HomeLedger repo](../README.md).
+The REST API behind the tenant, owner and admin apps. Express 5 (TypeScript), PostgreSQL through Prisma 7, photos in S3-compatible storage (or local disk in development), rent payments through Razorpay (or a mock gateway in development), and a BullMQ worker on Redis for daily billing. Part of the [HomeLedger repo](../README.md).
 
 ## Run it
 
-Needs Node 20+, PostgreSQL 16 and Redis 7 (`docker compose up -d postgres minio redis` from the repo root starts all three). Redis is only needed by the worker.
+Needs Node 20+ and Docker (for a local PostgreSQL 16). Redis 7 is only needed by the worker.
 
 ```bash
-cp .env.example .env          # set DATABASE_URL and JWT_ACCESS_SECRET
+cp .env.example .env          # DATABASE_URL already points at the local Docker Postgres
 npm install                   # also runs prisma generate
-npm run db:push               # prisma db push + database safeguards
-npm run db:seed               # demo users, admins, properties and listings
+npm run db:setup              # start Postgres in Docker, db push + safeguards, demo data
 npm run dev                   # http://localhost:4000, reloads on change
-npm run worker                # second terminal: daily billing job (needs Redis)
 ```
+
+For the worker, start Redis too: `docker compose up -d redis`, then `npm run worker` in a second terminal.
+
+### Local database (Docker)
+
+`docker-compose.yml` runs `postgres:16-alpine` (the same major version as CI) on `127.0.0.1:5432`, user, password and database all `homeledger`. On first start it also creates `homeledger_test` for `npm test`. Data is kept in a Docker volume between restarts. Compose is for development only: Render and CI don't use it.
+
+| Command | What it does |
+| --- | --- |
+| `npm run db:up` | Start Postgres and wait until it is ready |
+| `npm run db:setup` | `db:up`, then `db:push` (schema + safeguards), then `db:seed`. Safe to run again |
+| `npm run db:reset` | Delete the local database volume and run `db:setup` from scratch |
+| `npm run db:down` | Stop the containers (data is kept) |
+
+If port 5432 is taken on your machine, start it with another port, e.g. `POSTGRES_PORT=5433 npm run db:setup`, and use `localhost:5433` in `DATABASE_URL`. If you created the volume before this file added the test database, run `npm run db:reset` (or `docker compose exec postgres createdb -U homeledger homeledger_test`).
+
+Using a remote database instead (staging, Render, a hosted Postgres)? Put its URL in `DATABASE_URL` with `?sslmode=verify-full` so the connection is encrypted and the server certificate is checked. Expect it to be slow if it is far away: every query pays the round trip, so a page that runs 10 queries against a database 300 ms away takes 3 s or more. Keep the API and the database in the same region.
 
 Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 
@@ -63,11 +78,49 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
 | `INVOICE_LEAD_DAYS` | `7` | Rent invoices are issued this many days before they're due |
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
-| `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker only) |
+| `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+| `TENANT_APP_URL`, `OWNER_APP_URL` | `http://localhost:3000`, `http://localhost:3001` | App addresses used for links in emails |
+| `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
+| `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |
+| `EMAIL_REPLY_TO` | empty | Where replies go, e.g. a support inbox |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | empty, `587`, `false` | Any SMTP service (Brevo, Amazon SES, Zoho, Mailgun). `SMTP_SECURE=true` for port 465 |
+| `SMTP_USER`, `SMTP_PASS` | empty | SMTP login |
+| `RESEND_API_KEY` | empty | Resend API key (instead of SMTP) |
+| `EMAIL_SWEEP_SECONDS` | `30` | How often the API sends queued emails and retries. `0` leaves sending to the worker |
 | `LOG_LEVEL` | `info` (`silent` in tests) | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
-| `LOG_PRETTY` | on in development | Set `false` to get raw JSON lines in development too |
+| `CACHE_DRIVER` | `auto` | `auto` (Redis when `REDIS_URL` is set, else in-process memory; off in tests), `redis`, `memory` or `none` |
+| `CACHE_SETTINGS_TTL_SECONDS` | `60` | Platform settings (in-process memory). `0` turns this cache off |
+| `CACHE_SEARCH_TTL_SECONDS` | `30` | Public listing search pages. `0` turns this cache off |
+| `CACHE_LISTING_TTL_SECONDS` | `60` | Public listing pages. `0` turns this cache off |
+| `CACHE_SCORE_TTL_SECONDS` | `60` | HomeTrust score reads. `0` turns this cache off |
+| `LOG_PRETTY` | on in development | Colored, readable lines in development (needs the `pino-pretty` devDependency). Set `false` to get raw JSON lines in development too. `NO_COLOR=1` keeps the readable format without colors |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
+
+## Email notifications
+
+Every in-app notification (the bell) can also go out by email. `lib/notify.ts` saves the notification and, when email is on and the user hasn't turned that category off, an `email_deliveries` row in the same transaction. `lib/email-outbox.ts` sends queued rows a second later, and every `EMAIL_SWEEP_SECONDS` in the API (every minute in the worker) for retries (backoff 1, 2, 4 ... 60 minutes, 6 tries). Postgres is the queue, so email works without Redis or a worker, and several processes can send at once without duplicates (`FOR UPDATE SKIP LOCKED`).
+
+- Categories (`contracts/notifications.ts`): Payments and receipts, Leases, Disputes and Account always email. Rent reminders, Maintenance, and Ratings and HomeTrust can be turned off in the apps (Settings, Email notifications: `GET/PUT /notifications/preferences`) or with the one-click unsubscribe link in those emails (`/email/unsubscribe`, also sent as `List-Unsubscribe` headers).
+- Rent reminders come from the daily billing run: rent due in 3 days and rent overdue (tenant and owner), once per invoice (`rent_invoices.dueSoonSentAt` / `overdueSentAt`). New invoices, payments received, payments waiting for the owner, confirmed and rejected payments, lease sent/accepted/declined/notice/ended, listing takedowns and account disable/enable also notify.
+- Disabled accounts only get `account.*` emails.
+- With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
+
+## Caching
+
+`lib/cache.ts` keeps short-lived copies of hot reads so they skip the database. The database stays the source of truth.
+
+| What | Where | TTL | Cleared when |
+|---|---|---|---|
+| Platform settings (repair credit cap default) | memory of each process | 60s | an admin saves settings (`PUT /admin/settings`) |
+| Public search (`GET /listings`), keyed by the filters and, for "homes I qualify for", the score used | Redis or memory | 30s | a listing is created, edited or changes status; a property is edited, deleted or its photos or credit cap change; an admin takes a listing down or restores it; a lease lets or ends; home ratings are revealed; platform settings change |
+| Listing page (`GET /listings/:id`) as anyone but its owner sees it | Redis or memory | 60s | same as search |
+| HomeTrust score (`GET /scores/me`, the owner's view of a tenant, admin view) | Redis or memory | 60s | the user's score is recomputed (every new or voided score event goes through it) |
+
+- **Optional:** if Redis is down or unreachable, requests read the database (a warning is logged once per outage); a cache problem never fails a request. With no `REDIS_URL` it uses memory, which is per process (fine for one Render instance; the worker's changes then reach the API within the TTL).
+- **Never cached:** money, ledger, invoices, payments, anything private or viewer-specific. The owner of a listing always gets a fresh read, and consent checks (tenant score sharing, review visibility) run on every request before any cached data is used.
+- **Debugging:** `GET /listings` and `GET /listings/:id` return `X-Cache: HIT` or `MISS`. `LOG_LEVEL=debug` logs every hit, miss and invalidation.
+- **Adding a cache:** wrap the read in `cached(key, ttl, load, namespace)` and call `invalidateNamespace(namespace)` (or a helper like `invalidateListings()`) after every write that changes it.
 
 ## Logging
 
@@ -178,7 +231,7 @@ createdb homeledger_test      # once
 npm test
 ```
 
-Tests run `prisma db push` and then apply `prisma/safeguards.sql` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis.
+Tests run `prisma db push` and then apply `prisma/safeguards.sql` against `homeledger_test` and truncate tables between runs (they never reset the database). They use the mock gateway and don't need Redis. Caching is off in tests except in `test/cache.test.ts`, which also runs against a real Redis when `TEST_REDIS_URL` is set (e.g. `TEST_REDIS_URL=redis://localhost:6379 npm test`).
 
 ## Payments (Phase 2)
 

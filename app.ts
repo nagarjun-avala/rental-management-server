@@ -23,6 +23,7 @@ import { moveoutRouter } from "./modules/maintenance/moveout";
 import { ticketsRouter } from "./modules/maintenance/tickets";
 import { vendorsRouter } from "./modules/maintenance/vendors";
 import { notificationsRouter } from "./modules/notifications/routes";
+import { emailRouter } from "./modules/notifications/unsubscribe";
 import { refreshPartiesAfter, resolvers } from "./modules/scores/hooks";
 import { scoresRouter } from "./modules/scores/routes";
 import { reviewsRouter, usersRouter } from "./modules/reviews/routes";
@@ -49,6 +50,8 @@ export function createApp() {
   if (localUploadsEnabled) app.use("/uploads", uploadsRouter);
   // Webhooks need the raw body for signature checks, so they mount before the JSON parser.
   app.use("/webhooks", webhooksRouter);
+  // One-click unsubscribe links in emails (signed token, no sign-in).
+  app.use("/email", emailRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
 

@@ -3,14 +3,14 @@
  *
  *  - LOG_LEVEL sets the level (trace|debug|info|warn|error|fatal|silent). Defaults: info,
  *    and silent under NODE_ENV=test so test output stays readable.
- *  - In development the output is pretty-printed by pino-pretty (a devDependency). It is
- *    loaded by name through a pino transport, so production never requires it.
+ *  - In development the output is colored, readable lines from pino-pretty (a devDependency,
+ *    loaded only in development, so production never requires it). JSON everywhere else.
  *  - Secrets and personal data are replaced with "[redacted]" before a line is written.
  *
  * This module reads process.env directly instead of importing config, so config.ts can use
  * it to report a bad environment.
  */
-import pino, { type LevelWithSilent, type LoggerOptions } from "pino";
+import pino, { type DestinationStream, type LevelWithSilent } from "pino";
 
 const LEVELS: LevelWithSilent[] = ["trace", "debug", "info", "warn", "error", "fatal", "silent"];
 const env = process.env.NODE_ENV ?? "development";
@@ -90,14 +90,47 @@ function service(): string {
   return /worker\.[cm]?[jt]s$/.test(process.argv[1] ?? "") ? "homeledger-worker" : "homeledger-api";
 }
 
-function transport(): LoggerOptions["transport"] {
+/**
+ * Development only: a colored, one-line-per-event console stream from pino-pretty (a
+ * devDependency, so it is loaded with require and production installs never need it).
+ * Request lines get a colored method and status code and a dimmed duration and request ID;
+ * the full req/res objects are hidden because the message already says what they hold.
+ * Colors are on unless NO_COLOR is set; LOG_PRETTY=false turns this off and logs JSON.
+ */
+type Paint = (text: string) => string;
+type Colors = Record<"red" | "yellow" | "cyan" | "green" | "gray" | "bold" | "magenta" | "white", Paint>;
+
+function prettyStream(): DestinationStream | undefined {
   if (env !== "development" || process.env.LOG_PRETTY === "false") return undefined;
+  // Typed by hand: production builds install no devDependencies, so pino-pretty's types are absent there.
+  let pretty: { build: (options: Record<string, unknown>) => DestinationStream };
   try {
-    require.resolve("pino-pretty");
+    pretty = require("pino-pretty");
   } catch {
     return undefined; // not installed (e.g. a production install run with NODE_ENV=development)
   }
-  return { target: "pino-pretty", options: { colorize: true, translateTime: "SYS:HH:MM:ss.l", ignore: "pid,hostname,service,env" } };
+  const colorize = !process.env.NO_COLOR;
+  return pretty.build({
+    colorize,
+    translateTime: "SYS:HH:MM:ss.l",
+    ignore: "pid,hostname,service,env,req,res,responseTime,reqId",
+    messageFormat: (log: Record<string, unknown>, messageKey: string, _level: string, { colors: c }: { colors: Colors }) => {
+      const msg = String(log[messageKey] ?? "");
+      const reqId = typeof log.reqId === "string" ? c.gray(` ${log.reqId.slice(0, 8)}`) : "";
+      const res = log.res as { statusCode?: number } | undefined;
+      const req = log.req as { method?: string; url?: string } | undefined;
+      if (!res?.statusCode || !req?.method) return msg + reqId;
+      const status = res.statusCode;
+      const paint = status >= 500 ? c.red : status >= 400 ? c.yellow : status >= 300 ? c.cyan : c.green;
+      const ms = typeof log.responseTime === "number" ? Math.round(log.responseTime) : undefined;
+      const took = ms === undefined ? "" : (ms >= 1000 ? c.yellow : c.gray)(` ${ms}ms`);
+      // The message starts "GET /path 200": keep anything after that (e.g. an error message).
+      const prefix = msg.match(/^\S+ \S+ \d{3}(?: \d+ms)?/)?.[0] ?? "";
+      const rest = msg.slice(prefix.length);
+      const path = prefix.split(" ")[1] ?? req.url ?? "";
+      return `${c.bold(c.magenta(req.method.padEnd(6)))} ${c.white(path)} ${c.bold(paint(String(status)))}${took}${rest}${reqId}`;
+    },
+  });
 }
 
 export const logger = pino({
@@ -110,7 +143,6 @@ export const logger = pino({
   },
   redact: { paths: REDACT_PATHS, censor: "[redacted]" },
   serializers: { err: pino.stdSerializers.err, error: pino.stdSerializers.err },
-  transport: transport(),
-});
+}, prettyStream());
 
 export type Logger = typeof logger;
