@@ -40,7 +40,7 @@ emailRouter.get("/unsubscribe", async (req, res) => {
   page(
     res,
     200,
-    `Stop ${info.label.toLowerCase()} emails?`,
+    `Stop emails about ${info.label.toLowerCase()}?`,
     `<p style="color:#475569;line-height:1.5">${esc(info.description)} You'll still see these in the HomeLedger app, and you'll still get emails about payments, leases and your account.</p>
 <form method="post"><button type="submit" style="background:#2563eb;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;font-weight:600;cursor:pointer">Stop these emails</button></form>`,
   );
@@ -52,5 +52,5 @@ emailRouter.post("/unsubscribe", async (req, res) => {
   const info = NOTIFICATION_CATEGORY_INFO[t.category];
   if (!info.essential) await setEmailPreference(t.userId, t.category, false);
   const settings = `${appUrlFor(t.role)}/settings/notifications`;
-  page(res, 200, "Done", `<p style="color:#475569;line-height:1.5">You won't get ${esc(info.label.toLowerCase())} emails any more. You can turn them back on in <a href="${esc(settings)}" style="color:#2563eb">Email settings</a>.</p>`);
+  page(res, 200, "Done", `<p style="color:#475569;line-height:1.5">You won't get emails about ${esc(info.label.toLowerCase())} any more. You can turn them back on in <a href="${esc(settings)}" style="color:#2563eb">Email settings</a>.</p>`);
 });

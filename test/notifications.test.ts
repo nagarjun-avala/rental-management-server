@@ -137,7 +137,7 @@ describe("email notifications", () => {
 
     const page = await api().get(path);
     expect(page.status).toBe(200);
-    expect(page.text).toContain("Stop rent reminders emails?");
+    expect(page.text).toContain("Stop emails about rent reminders?");
     // Opening the page doesn't unsubscribe (link scanners open links).
     expect(await prisma.notificationPreference.count()).toBe(0);
 

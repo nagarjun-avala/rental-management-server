@@ -56,7 +56,7 @@ export function renderEmail(n: EmailContent): EmailMessage {
 
   const why = info.essential
     ? `You're getting this because it's about your money, lease or account on HomeLedger.`
-    : `You're getting this because ${info.label.toLowerCase()} emails are on.`;
+    : `You're getting this because emails for ${info.label.toLowerCase()} are on.`;
 
   const text = [
     `Hi ${first},`,
@@ -69,7 +69,7 @@ export function renderEmail(n: EmailContent): EmailMessage {
     "--",
     why,
     `Email settings: ${settings}`,
-    ...(unsub ? [`Stop ${info.label.toLowerCase()} emails: ${unsub}`] : []),
+    ...(unsub ? [`Stop these emails: ${unsub}`] : []),
   ].join("\n");
 
   const html = `<!doctype html>
@@ -86,7 +86,7 @@ ${n.body ? `<p style="margin:0 0 22px;font-size:15px;line-height:1.55;color:#334
 </td></tr>
 <tr><td style="padding:16px 8px;font-size:12px;line-height:1.6;color:#64748b;text-align:center">
 ${esc(why)}<br>
-<a href="${esc(settings)}" style="color:#64748b">Email settings</a>${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop ${esc(info.label.toLowerCase())} emails</a>` : ""}
+<a href="${esc(settings)}" style="color:#64748b">Email settings</a>${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop these emails</a>` : ""}
 </td></tr>
 </table></td></tr></table></body></html>`;
 
