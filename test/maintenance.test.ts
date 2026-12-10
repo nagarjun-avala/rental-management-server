@@ -349,16 +349,19 @@ describe("move-out", () => {
     expect(prop.status).toBe(200);
     expect(prop.body).toMatchObject({ deductionsPaise: owed + 3_000_00, refundPaise: 1_00_000_00 - owed - 3_000_00 });
 
-    // Before the tenant accepts, they pay ₹1,000 of the oldest invoice directly: that part is not taken from the deposit.
-    const part = await api().post(`/invoices/${open[0]!.id}/offline`).set(auth(owner)).send({ amountPaise: 1_000_00, method: "CASH", paidOn: istDay(0) });
+    // Before the tenant accepts, they pay part of one invoice directly: that part is not taken from the deposit.
+    // (The biggest open invoice, and at most ₹1,000: a prorated month can be smaller than that, depending on today's date.)
+    const target = open.reduce((a, b) => (b.totalPaise > a.totalPaise ? b : a));
+    const paid = Math.min(1_000_00, target.totalPaise - 1_00);
+    const part = await api().post(`/invoices/${target.id}/offline`).set(auth(owner)).send({ amountPaise: paid, method: "CASH", paidOn: istDay(0) });
     expect(part.status).toBe(201);
 
     const acc = await api().post(`/leases/${l.id}/deposit/accept`).set(auth(tenant));
     expect(acc.status).toBe(200);
-    expect(acc.body).toMatchObject({ status: "AGREED", rentSettledPaise: owed - 1_000_00, deductionsPaise: owed - 1_000_00 + 3_000_00, refundPaise: 1_00_000_00 - owed + 1_000_00 - 3_000_00, unpaidRentPaise: 0 });
+    expect(acc.body).toMatchObject({ status: "AGREED", rentSettledPaise: owed - paid, deductionsPaise: owed - paid + 3_000_00, refundPaise: 1_00_000_00 - owed + paid - 3_000_00, unpaidRentPaise: 0 });
     // Every rent invoice that was open is now paid: nothing is billed twice.
     for (const i of open) expect((await prisma.rentInvoice.findUniqueOrThrow({ where: { id: i.id } })).status).toBe("PAID");
-    const inv = (await api().get(`/invoices/${open[0]!.id}`).set(auth(tenant))).body;
+    const inv = (await api().get(`/invoices/${target.id}`).set(auth(tenant))).body;
     expect(inv).toMatchObject({ status: "PAID", outstandingPaise: 0 });
     // Only the cleaning is a deduction the owner keeps; the rent went to the receivable it was owed against.
     const kept = await prisma.ledgerEntry.aggregate({ where: { leaseId: l.id, account: "OWNER_DEDUCTIONS" }, _sum: { amountPaise: true } });
