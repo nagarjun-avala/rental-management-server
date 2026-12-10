@@ -113,6 +113,8 @@ model User {
   vendors         Vendor[]
   expenses        RepairExpense[] @relation("ExpenseTenant")
   notifications   Notification[]
+  notifPrefs      NotificationPreference[]
+  emailDeliveries EmailDelivery[]
   scoreEvents     ScoreEvent[]
   scoreSnapshots  ScoreSnapshot[]
   scoreAppeals    ScoreAppeal[]
@@ -498,6 +500,9 @@ model RentInvoice {
   monthDays        Int
   issuedAt         DateTime      @default(now())
   paidAt           DateTime?
+  /// Rent reminders (notifications): "due in 3 days" and "overdue" each go out once.
+  dueSoonSentAt    DateTime?
+  overdueSentAt    DateTime?
   voidedAt         DateTime?
   voidReason       String?
   createdAt        DateTime      @default(now())
@@ -1044,7 +1049,7 @@ model DisputeEvent {
   @@map("dispute_events")
 }
 
-/// In-app notifications (the bell). Email/SMS delivery comes later.
+/// In-app notifications (the bell). Emails go out through EmailDelivery.
 model Notification {
   id        String    @id @default(cuid())
   userId    String
@@ -1055,9 +1060,55 @@ model Notification {
   link      String?
   readAt    DateTime?
   createdAt DateTime  @default(now())
+  email     EmailDelivery?
 
   @@index([userId, readAt, createdAt])
   @@map("notifications")
+}
+
+/// Per-user email switch for the optional notification categories (contracts/notifications.ts). No row = on.
+model NotificationPreference {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// NotificationCategory, e.g. RENT_REMINDERS
+  category  String
+  email     Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, category])
+  @@map("notification_preferences")
+}
+
+enum EmailStatus {
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+  /// Not sent: the user turned the category off or the account was disabled after it was queued.
+  SKIPPED
+}
+
+/// Email outbox: one row per notification to email, written with the notification. The API and the worker send
+/// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
+model EmailDelivery {
+  id             String       @id @default(cuid())
+  notificationId String       @unique
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String
+  status         EmailStatus  @default(QUEUED)
+  attempts       Int          @default(0)
+  nextAttemptAt  DateTime     @default(now())
+  /// Message id from the email provider.
+  providerId     String?
+  error          String?
+  sentAt         DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@map("email_deliveries")
 }
 
 /// Platform-wide settings, one row (id = 1). Changed by admins from the console.

@@ -65,9 +65,26 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker only) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+| `TENANT_APP_URL`, `OWNER_APP_URL` | `http://localhost:3000`, `http://localhost:3001` | App addresses used for links in emails |
+| `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
+| `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |
+| `EMAIL_REPLY_TO` | empty | Where replies go, e.g. a support inbox |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | empty, `587`, `false` | Any SMTP service (Brevo, Amazon SES, Zoho, Mailgun). `SMTP_SECURE=true` for port 465 |
+| `SMTP_USER`, `SMTP_PASS` | empty | SMTP login |
+| `RESEND_API_KEY` | empty | Resend API key (instead of SMTP) |
+| `EMAIL_SWEEP_SECONDS` | `30` | How often the API sends queued emails and retries. `0` leaves sending to the worker |
 | `LOG_LEVEL` | `info` (`silent` in tests) | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
 | `LOG_PRETTY` | on in development | Set `false` to get raw JSON lines in development too |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
+
+## Email notifications
+
+Every in-app notification (the bell) can also go out by email. `lib/notify.ts` saves the notification and, when email is on and the user hasn't turned that category off, an `email_deliveries` row in the same transaction. `lib/email-outbox.ts` sends queued rows a second later, and every `EMAIL_SWEEP_SECONDS` in the API (every minute in the worker) for retries (backoff 1, 2, 4 ... 60 minutes, 6 tries). Postgres is the queue, so email works without Redis or a worker, and several processes can send at once without duplicates (`FOR UPDATE SKIP LOCKED`).
+
+- Categories (`contracts/notifications.ts`): Payments and receipts, Leases, Disputes and Account always email. Rent reminders, Maintenance, and Ratings and HomeTrust can be turned off in the apps (Settings, Email notifications: `GET/PUT /notifications/preferences`) or with the one-click unsubscribe link in those emails (`/email/unsubscribe`, also sent as `List-Unsubscribe` headers).
+- Rent reminders come from the daily billing run: rent due in 3 days and rent overdue (tenant and owner), once per invoice (`rent_invoices.dueSoonSentAt` / `overdueSentAt`). New invoices, payments received, payments waiting for the owner, confirmed and rejected payments, lease sent/accepted/declined/notice/ended, listing takedowns and account disable/enable also notify.
+- Disabled accounts only get `account.*` emails.
+- With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
 
 ## Logging
 

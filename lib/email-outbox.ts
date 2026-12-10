@@ -1,0 +1,177 @@
+/**
+ * Email outbox. notify() (lib/notify.ts) writes an EmailDelivery row next to each notification that should be
+ * emailed, in the same transaction. This module sends QUEUED rows:
+ *   - right after notify() (a short timer in the same process), and
+ *   - every EMAIL_SWEEP_SECONDS in the API process, and every minute in the worker, for retries and for rows a
+ *     crash left behind.
+ * Rows are claimed with FOR UPDATE SKIP LOCKED, so any number of API and worker processes can send without
+ * sending an email twice. Failures retry with backoff (1, 2, 4 ... 60 minutes), up to MAX_ATTEMPTS.
+ * Postgres is the queue, so emails go out even where no worker or Redis runs (Render free plan).
+ */
+import { NOTIFICATION_CATEGORY_INFO, notificationCategory } from "../contracts";
+import { config } from "../config";
+import type { Prisma } from "../generated/prisma/client";
+import { renderEmail } from "./email-template";
+import { logger } from "./logger";
+import { emailEnabled, mailTransport, PermanentEmailError } from "./mailer";
+import { prisma } from "./prisma";
+
+type Tx = Prisma.TransactionClient | typeof prisma;
+
+export const MAX_EMAIL_ATTEMPTS = 6;
+const BATCH = 25;
+const STALE_SENDING_MS = 10 * 60_000;
+
+/** Types that still email a disabled account (the email tells them why they can't sign in). */
+const reachesDisabled = (type: string) => type.startsWith("account.");
+
+/** Users (of `userIds`) who turned email off for `category`. */
+async function optedOut(tx: Tx, userIds: string[], categories: string[]) {
+  if (!userIds.length || !categories.length) return new Set<string>();
+  const rows = await tx.notificationPreference.findMany({
+    where: { userId: { in: userIds }, category: { in: categories }, email: false },
+    select: { userId: true, category: true },
+  });
+  return new Set(rows.map((r) => `${r.userId}:${r.category}`));
+}
+
+/** Queue emails for freshly created notifications. Does nothing when no email provider is set up. */
+export async function queueEmails(tx: Tx, rows: { id: string; userId: string; type: string }[]) {
+  if (!rows.length || !emailEnabled()) return 0;
+  const optional = [...new Set(rows.map((r) => notificationCategory(r.type)).filter((c) => !NOTIFICATION_CATEGORY_INFO[c].essential))];
+  const userIds = [...new Set(rows.map((r) => r.userId))];
+  const [off, users] = await Promise.all([
+    optedOut(tx, userIds, optional),
+    tx.user.findMany({ where: { id: { in: userIds } }, select: { id: true, isActive: true } }),
+  ]);
+  const active = new Set(users.filter((u) => u.isActive).map((u) => u.id));
+  const data = rows
+    .filter((r) => !off.has(`${r.userId}:${notificationCategory(r.type)}`))
+    .filter((r) => active.has(r.userId) || reachesDisabled(r.type))
+    .map((r) => ({ notificationId: r.id, userId: r.userId, type: r.type }));
+  if (!data.length) return 0;
+  await tx.emailDelivery.createMany({ data, skipDuplicates: true });
+  return data.length;
+}
+
+const backoffMs = (attempt: number) => Math.min(60, 2 ** Math.max(0, attempt - 1)) * 60_000;
+
+async function deliver(id: string) {
+  const d = await prisma.emailDelivery.findUnique({
+    where: { id },
+    include: { notification: true, user: { select: { id: true, email: true, name: true, role: true, isActive: true } } },
+  });
+  if (!d || d.status !== "SENDING") return "gone" as const;
+  const category = notificationCategory(d.type);
+  const skip = async (why: string) => {
+    await prisma.emailDelivery.update({ where: { id }, data: { status: "SKIPPED", error: why } });
+    return "skipped" as const;
+  };
+  if (!d.user.isActive && !reachesDisabled(d.type)) return skip("Account disabled");
+  if (!NOTIFICATION_CATEGORY_INFO[category].essential && (await optedOut(prisma, [d.userId], [category])).size) return skip("Turned off by the user");
+  const transport = mailTransport();
+  if (!transport) {
+    // Email was switched off after this was queued: leave it queued for when a provider is set again.
+    await prisma.emailDelivery.update({ where: { id }, data: { status: "QUEUED", attempts: { decrement: 1 } } });
+    return "paused" as const;
+  }
+  const msg = renderEmail({
+    to: d.user.email,
+    name: d.user.name,
+    role: d.user.role,
+    userId: d.userId,
+    category,
+    title: d.notification.title,
+    body: d.notification.body,
+    link: d.notification.link,
+  });
+  try {
+    const r = await transport.send(msg);
+    await prisma.emailDelivery.update({ where: { id }, data: { status: "SENT", sentAt: new Date(), providerId: r.id, error: null } });
+    return "sent" as const;
+  } catch (err) {
+    const permanent = err instanceof PermanentEmailError;
+    const last = permanent || d.attempts >= MAX_EMAIL_ATTEMPTS;
+    const message = (err as Error).message?.slice(0, 500) ?? String(err);
+    await prisma.emailDelivery.update({
+      where: { id },
+      data: last ? { status: "FAILED", error: message } : { status: "QUEUED", error: message, nextAttemptAt: new Date(Date.now() + backoffMs(d.attempts)) },
+    });
+    logger.warn({ err, deliveryId: id, type: d.type, attempt: d.attempts, final: last, driver: transport.name }, last ? "Email failed" : "Email failed, will retry");
+    return "failed" as const;
+  }
+}
+
+/** Sends due QUEUED emails. Safe to run from many processes at once. Returns counts for logs and tests. */
+export async function sendQueuedEmails(maxBatches = 20) {
+  const out = { sent: 0, failed: 0, skipped: 0 };
+  if (!emailEnabled()) return out;
+  // A process that died mid-send leaves SENDING rows: put them back (the provider may or may not have sent it;
+  // one rare duplicate beats a lost rent receipt).
+  await prisma.emailDelivery.updateMany({ where: { status: "SENDING", updatedAt: { lt: new Date(Date.now() - STALE_SENDING_MS) } }, data: { status: "QUEUED" } });
+  for (let i = 0; i < maxBatches; i++) {
+    const claimed = await prisma.$queryRaw<{ id: string }[]>`
+      UPDATE email_deliveries SET status = 'SENDING', attempts = attempts + 1, "updatedAt" = now()
+      WHERE id IN (
+        SELECT id FROM email_deliveries
+        WHERE status = 'QUEUED' AND "nextAttemptAt" <= now()
+        ORDER BY "nextAttemptAt"
+        LIMIT ${BATCH}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING id`;
+    for (const { id } of claimed) {
+      const r = await deliver(id);
+      if (r === "sent") out.sent++;
+      else if (r === "failed") out.failed++;
+      else if (r === "skipped") out.skipped++;
+      else if (r === "paused") return out;
+    }
+    if (claimed.length < BATCH) break;
+  }
+  return out;
+}
+
+// ---------- In-process sending ----------
+let running: Promise<unknown> | null = null;
+let again = false;
+let timer: NodeJS.Timeout | null = null;
+
+function runOnce() {
+  if (running) {
+    again = true;
+    return running;
+  }
+  running = sendQueuedEmails()
+    .then((r) => {
+      if (r.sent || r.failed) logger.info(r, "Emails sent");
+    })
+    .catch((err) => logger.error({ err }, "Email sending failed"))
+    .finally(() => {
+      running = null;
+      if (again) {
+        again = false;
+        void runOnce();
+      }
+    });
+  return running;
+}
+
+/** Send soon (after the caller's transaction has had time to commit). Tests send explicitly instead. */
+export function kickEmails() {
+  if (config.NODE_ENV === "test" || !emailEnabled() || timer) return;
+  timer = setTimeout(() => {
+    timer = null;
+    void runOnce();
+  }, 1_000);
+  timer.unref();
+}
+
+/** Periodic sender for the API and the worker. Returns a stop function. */
+export function startEmailSender(everySeconds: number) {
+  if (!everySeconds || !emailEnabled()) return () => undefined;
+  void runOnce();
+  const t = setInterval(() => void runOnce(), everySeconds * 1_000);
+  t.unref();
+  return () => clearInterval(t);
+}

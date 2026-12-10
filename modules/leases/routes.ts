@@ -12,6 +12,9 @@ import { platformCapBps } from "../maintenance/credit";
 import { applicantScore } from "../scores/routes";
 import { generateAgreement } from "../documents/service";
 import type { LeaseStatementDTO } from "../../contracts";
+import { notify } from "../../lib/notify";
+
+const shortDay = (d: Date) => d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 export const leasesRouter = Router();
 leasesRouter.use(requireAuth);
@@ -221,21 +224,34 @@ leasesRouter.post("/:id/send", requireRole("OWNER"), async (req, res) => {
   if (!isOwner) throw forbidden();
   expect(l, "DRAFT");
   if (l.endDate <= startOfToday()) throw badRequest("The lease end date has already passed");
-  res.json(await transition(l, ["DRAFT"], { status: "PENDING_TENANT", sentAt: new Date() }));
+  const out = await transition(l, ["DRAFT"], { status: "PENDING_TENANT", sentAt: new Date() });
+  await notify({
+    userId: l.tenantId,
+    type: "lease.sent",
+    title: `${l.owner.name} sent you a lease for ${l.property.title}`,
+    body: `Starts ${shortDay(l.startDate)}. Review the rent, deposit and terms, then accept or decline it.`,
+    link: `/leases/${l.id}`,
+  });
+  res.json(out);
 });
 
 leasesRouter.post("/:id/withdraw", requireRole("OWNER"), async (req, res) => {
   const { l, isOwner } = await loadForParty(req);
   if (!isOwner) throw forbidden();
   expect(l, "PENDING_TENANT");
-  res.json(await transition(l, ["PENDING_TENANT"], { status: "DRAFT", sentAt: null }));
+  const out = await transition(l, ["PENDING_TENANT"], { status: "DRAFT", sentAt: null });
+  await notify({ userId: l.tenantId, type: "lease.withdrawn", title: `${l.owner.name} took back the lease for ${l.property.title}`, body: "They may send an updated one.", link: "/leases" });
+  res.json(out);
 });
 
 leasesRouter.post("/:id/cancel", requireRole("OWNER"), async (req, res) => {
   const { l, isOwner } = await loadForParty(req);
   if (!isOwner) throw forbidden();
   expect(l, "DRAFT", "PENDING_TENANT");
-  res.json(await transition(l, ["DRAFT", "PENDING_TENANT"], { status: "CANCELLED" }));
+  const out = await transition(l, ["DRAFT", "PENDING_TENANT"], { status: "CANCELLED" });
+  // A draft was never sent, so the tenant only hears about cancelling a lease they could see.
+  if (l.status === "PENDING_TENANT") await notify({ userId: l.tenantId, type: "lease.cancelled", title: `${l.owner.name} cancelled the lease for ${l.property.title}`, link: "/leases" });
+  res.json(out);
 });
 
 leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
@@ -246,6 +262,7 @@ leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
   // The tenancy is over: retire the LET listing so the owner can relist, and cancel unpaid rent for later months.
   await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
   await voidInvoicesAfter(l.id, istToday(), "Lease ended");
+  await notify({ userId: l.tenantId, type: "lease.ended", title: `${l.owner.name} ended the lease for ${l.property.title}`, body: "Rent for later months was cancelled. Next comes the move-out inspection and your deposit refund.", link: `/leases/${l.id}` });
   res.json(out);
 });
 
@@ -271,6 +288,13 @@ leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
   await billLease(await prisma.lease.findUniqueOrThrow({ where: { id: l.id } }));
   // Phase 5: the rental agreement PDF both sides can download.
   await generateAgreement(l.id);
+  await notify({
+    userId: l.ownerId,
+    type: "lease.accepted",
+    title: `${l.tenant.name} accepted the lease for ${l.property.title}`,
+    body: `The tenancy starts ${shortDay(l.startDate)}. The rental agreement PDF is ready on the lease page, and the deposit invoice has been sent to them.`,
+    link: `/leases/${l.id}`,
+  });
   res.json(out);
 });
 
@@ -278,7 +302,9 @@ leasesRouter.post("/:id/decline", requireRole("TENANT"), async (req, res) => {
   const { l, isTenant } = await loadForParty(req);
   if (!isTenant) throw forbidden();
   expect(l, "PENDING_TENANT");
-  res.json(await transition(l, ["PENDING_TENANT"], { status: "CANCELLED" }));
+  const out = await transition(l, ["PENDING_TENANT"], { status: "CANCELLED" });
+  await notify({ userId: l.ownerId, type: "lease.declined", title: `${l.tenant.name} declined the lease for ${l.property.title}`, link: `/leases/${l.id}` });
+  res.json(out);
 });
 
 // ---------- Either party ----------
@@ -301,6 +327,14 @@ leasesRouter.post("/:id/notice", async (req, res) => {
     moveOutDate,
   });
   await voidInvoicesAfter(l.id, moveOutDate, "Tenancy ends before this month");
+  const by = isOwner ? l.owner.name : l.tenant.name;
+  await notify({
+    userId: isOwner ? l.tenantId : l.ownerId,
+    type: "lease.notice",
+    title: `${by} gave notice: move-out on ${shortDay(moveOutDate)}`,
+    body: `${l.property.title}.${reason ? ` Reason: ${reason}` : ""}`,
+    link: `/leases/${l.id}`,
+  });
   res.json(out);
 });
 

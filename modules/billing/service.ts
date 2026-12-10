@@ -8,11 +8,13 @@ import { billingLabel, invoiceNo, lateFeeCapFor, type BillingRunResultDTO } from
 import { config } from "../../config";
 import { addDays, istToday, ymd } from "../../lib/dates";
 import { post } from "../../lib/ledger";
+import { logger } from "../../lib/logger";
 import { prisma } from "../../lib/prisma";
 import { lateFeeFor, planInvoices } from "./schedule";
 import { lockLease, planForInvoice, recordCreditUse, restoreCredits } from "../maintenance/credit";
 import { runDailyMaintenance } from "../maintenance/jobs";
 import { queueScoreRefresh } from "../scores/hooks";
+import { notifyInvoicesIssued, notifyPaymentCaptured, sendRentReminders } from "./notifications";
 
 type Tx = Prisma.TransactionClient;
 
@@ -47,6 +49,7 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
   const existing = await prisma.rentInvoice.findMany({ where: { leaseId: lease.id }, select: { kind: true, periodStart: true } });
   const have = new Set(existing.map((e) => `${e.kind}:${ymd(e.periodStart)}`));
   let created = 0;
+  const toNotify: string[] = [];
   for (const p of plan) {
     if (have.has(`${p.kind}:${ymd(p.periodStart)}`)) continue;
     const gross = p.rentPaise + p.maintenancePaise + p.depositPaise;
@@ -95,12 +98,15 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
               : [["TENANT_RECEIVABLE", gross], ["OWNER_RENT", -gross]],
         });
         await recordCreditUse(tx, inv, uses);
+        // Backdated months come in a batch at acceptance and are already listed there; seed runs notify no one.
+        if (!opts.backdate && !p.backdated && total > 0) toNotify.push(inv.id);
       });
       created++;
     } catch (e) {
       if (!isUnique(e)) throw e; // another run issued it first
     }
   }
+  await notifyInvoicesIssued(toNotify);
   return created;
 }
 
@@ -216,6 +222,8 @@ export async function runBilling(asOf = istToday()): Promise<BillingRunResultDTO
   for (const l of leases) invoicesCreated += await billLease(l, asOf);
   const lateFeesPosted = await accrueLateFees(asOf);
   const staleCheckoutsExpired = await expireStaleCheckouts();
+  // Rent due in 3 days / overdue reminders (in-app + email), each once per invoice.
+  await sendRentReminders(asOf).catch((err) => logger.warn({ err }, "Rent reminders failed"));
   lastRunAt = new Date();
   return { asOf: ymd(asOf), invoicesCreated, lateFeesPosted, leasesEnded, staleCheckoutsExpired, ...maintenance };
 }
@@ -282,7 +290,10 @@ export async function capture(payment: Payment, g: { gatewayPaymentId: string; m
     return true;
   });
   // Phase 4: a paid invoice is a Payment reliability event (also reached from the webhook, which has no hook).
-  if (ok) queueScoreRefresh(payment.payerId);
+  if (ok) {
+    queueScoreRefresh(payment.payerId);
+    await notifyPaymentCaptured(payment.id);
+  }
   return ok;
 }
 
