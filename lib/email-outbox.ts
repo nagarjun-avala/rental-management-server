@@ -110,16 +110,21 @@ export async function sendQueuedEmails(maxBatches = 20) {
   // one rare duplicate beats a lost rent receipt).
   await prisma.emailDelivery.updateMany({ where: { status: "SENDING", updatedAt: { lt: new Date(Date.now() - STALE_SENDING_MS) } }, data: { status: "QUEUED" } });
   for (let i = 0; i < maxBatches; i++) {
+    // UPDATE ... RETURNING comes back in no set order, so sort the claimed rows again: emails go out
+    // in the order they were queued (e.g. "payment confirmed" before a later "payment rejected").
     const claimed = await prisma.$queryRaw<{ id: string }[]>`
-      UPDATE email_deliveries SET status = 'SENDING', attempts = attempts + 1, "updatedAt" = now()
-      WHERE id IN (
-        SELECT id FROM email_deliveries
-        WHERE status = 'QUEUED' AND "nextAttemptAt" <= now()
-        ORDER BY "nextAttemptAt"
-        LIMIT ${BATCH}
-        FOR UPDATE SKIP LOCKED
+      WITH claimed AS (
+        UPDATE email_deliveries SET status = 'SENDING', attempts = attempts + 1, "updatedAt" = now()
+        WHERE id IN (
+          SELECT id FROM email_deliveries
+          WHERE status = 'QUEUED' AND "nextAttemptAt" <= now()
+          ORDER BY "nextAttemptAt", "createdAt", id
+          LIMIT ${BATCH}
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, "nextAttemptAt", "createdAt"
       )
-      RETURNING id`;
+      SELECT id FROM claimed ORDER BY "nextAttemptAt", "createdAt", id`;
     for (const { id } of claimed) {
       const r = await deliver(id);
       if (r === "sent") out.sent++;
