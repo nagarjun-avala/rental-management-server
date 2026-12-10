@@ -3,11 +3,12 @@
  * issue invoices, accrue late fees, expire abandoned checkouts) on BILLING_CRON in India time, and the
  * ticket response-time check (SLA_CRON, every 15 minutes), the nightly HomeTrust refresh (SCORE_CRON, 02:00), the Phase 5
  * trust job (TRUST_CRON: reveal sealed reviews, expire KYC documents) and scheduled admin reports (REPORT_CRON, hourly). Run one or more copies; BullMQ makes sure
- * each scheduled run is processed once.
+ * each scheduled run is processed once. It also sends queued notification emails every minute (lib/email-outbox.ts).
  */
 import { Worker } from "bullmq";
 import { config } from "./config";
 import { BILLING_QUEUE, DAILY_JOB, REPORT_JOB, SCORE_JOB, SLA_JOB, TRUST_JOB, billingQueue, redisConnection } from "./jobs/queue";
+import { startEmailSender } from "./lib/email-outbox";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/prisma";
 import { runBilling } from "./modules/billing/service";
@@ -71,13 +72,16 @@ async function main() {
     logger.error({ err, queue: BILLING_QUEUE, job: job?.name, jobId: job?.id, attempts: job?.attemptsMade }, "Billing job failed"),
   );
   worker.on("error", (err) => logger.error({ err, queue: BILLING_QUEUE }, "Worker error"));
+  // Queued notification emails (rent reminders from the billing run, retries). The API sends them too.
+  const stopEmails = startEmailSender(60);
   logger.info(
-    { cron: config.BILLING_CRON, slaCron: config.SLA_CRON, scoreCron: config.SCORE_CRON, trustCron: config.TRUST_CRON, reportCron: config.REPORT_CRON, tz: "Asia/Kolkata" },
+    { emailDriver: config.emailDriver, cron: config.BILLING_CRON, slaCron: config.SLA_CRON, scoreCron: config.SCORE_CRON, trustCron: config.TRUST_CRON, reportCron: config.REPORT_CRON, tz: "Asia/Kolkata" },
     `HomeLedger worker: billing "${config.BILLING_CRON}", ticket SLA "${config.SLA_CRON}", HomeTrust "${config.SCORE_CRON}", trust "${config.TRUST_CRON}", reports "${config.REPORT_CRON}" Asia/Kolkata`,
   );
 
   const stop = async (signal: NodeJS.Signals) => {
     logger.info({ signal }, "Worker shutting down");
+    stopEmails();
     await worker.close();
     await billingQueue().close();
     await prisma.$disconnect();

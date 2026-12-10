@@ -10,8 +10,9 @@ import {
   type AdminUserRowDTO,
 } from "../../contracts";
 import { conflict, notFound } from "../../lib/errors";
-import { disputeNo, ticketNo } from "../../contracts";
+import { disputeNo, moderationLabel, ticketNo } from "../../contracts";
 import { param, parse } from "../../lib/http";
+import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { auditDTO, auditInclude, recordAudit } from "./audit";
 import { requirePermission } from "./guard";
@@ -225,6 +226,16 @@ adminUsersRouter.post("/:id/active", requirePermission("users.disable"), async (
       note: input.note,
     });
   });
+  await notify(
+    input.isActive
+      ? { userId: id, type: "account.enabled", title: "Your HomeLedger account is active again", body: "You can sign in again." }
+      : {
+          userId: id,
+          type: "account.disabled",
+          title: "Your HomeLedger account was disabled",
+          body: `Reason: ${moderationLabel(input.reason)}. You can't sign in for now. Contact HomeLedger support if you think this is a mistake.`,
+        },
+  );
   const u = await prisma.user.findUniqueOrThrow({ where: { id }, select: rowSelect });
   res.json(rowDTO(u));
 });

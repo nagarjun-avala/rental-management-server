@@ -56,6 +56,27 @@ const envSchema = z.object({
    * (DigiLocker, Aadhaar offline e-KYC, PAN verification API) plugs in behind modules/kyc/provider.ts later.
    */
   KYC_PROVIDER: z.enum(["manual"]).default("manual"),
+  /** Owner app address, for links in owners' emails. */
+  OWNER_APP_URL: z.string().url().default("http://localhost:3001"),
+  /**
+   * Email notifications. "smtp" (any SMTP service: Brevo, SES, Zoho, Gmail...) or "resend" (Resend's HTTP API).
+   * Left empty, it picks smtp when SMTP_HOST is set, resend when RESEND_API_KEY is set, and otherwise "none":
+   * no email is sent and nothing is queued (in-app notifications still work). "log" prints emails to the log (development).
+   */
+  EMAIL_DRIVER: z.enum(["none", "log", "smtp", "resend"]).optional().or(z.literal("").transform(() => undefined)),
+  /** Sender, e.g. "HomeLedger <no-reply@homeledger.in>". The domain must be verified with the provider. */
+  EMAIL_FROM: z.string().default("HomeLedger <no-reply@localhost>"),
+  EMAIL_REPLY_TO: z.string().optional().transform((v) => v || undefined),
+  SMTP_HOST: z.string().optional().transform((v) => v || undefined),
+  SMTP_PORT: z.coerce.number().int().default(587),
+  /** "true" for port 465 (TLS from the start). Port 587 upgrades with STARTTLS and keeps this false. */
+  SMTP_SECURE: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  SMTP_USER: z.string().optional().transform((v) => v || undefined),
+  SMTP_PASS: z.string().optional().transform((v) => v || undefined),
+  RESEND_API_KEY: z.string().optional().transform((v) => v || undefined),
+  RESEND_API_URL: z.string().url().default("https://api.resend.com"),
+  /** How often the API process sends queued emails, in seconds (the worker does too). 0 = only the worker sends. */
+  EMAIL_SWEEP_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
   /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });
@@ -79,8 +100,23 @@ if (parsed.data.PAYMENT_GATEWAY === "razorpay" && (!parsed.data.RAZORPAY_KEY_ID 
   process.exit(1);
 }
 
+const emailDriver = parsed.data.EMAIL_DRIVER ?? (parsed.data.SMTP_HOST ? "smtp" : parsed.data.RESEND_API_KEY ? "resend" : "none");
+if (emailDriver === "smtp" && !parsed.data.SMTP_HOST) {
+  logger.fatal("EMAIL_DRIVER=smtp needs SMTP_HOST (and usually SMTP_USER and SMTP_PASS).");
+  process.exit(1);
+}
+if (emailDriver === "resend" && !parsed.data.RESEND_API_KEY) {
+  logger.fatal("EMAIL_DRIVER=resend needs RESEND_API_KEY.");
+  process.exit(1);
+}
+if (parsed.data.NODE_ENV === "production" && (emailDriver === "smtp" || emailDriver === "resend") && /@localhost>?$/.test(parsed.data.EMAIL_FROM)) {
+  logger.fatal("Set EMAIL_FROM to a sender on your verified domain, e.g. \"HomeLedger <no-reply@yourdomain.in>\".");
+  process.exit(1);
+}
+
 export const config = {
   ...parsed.data,
+  emailDriver,
   corsOrigins: parsed.data.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean),
   isProd: parsed.data.NODE_ENV === "production",
 };
