@@ -21,7 +21,7 @@ import { enquiryDTO, enquiryInclude } from "../enquiries/serialize";
 import { cached, keyOf } from "../../lib/cache";
 import { config } from "../../config";
 import { invalidateListings, LISTING_NS, SEARCH_NS } from "./cache";
-import { buildSearch } from "./search";
+import { buildSearch, ownerRatingWhere } from "./search";
 import { listingDTO, listingInclude } from "./serialize";
 import { z } from "zod";
 
@@ -64,7 +64,10 @@ listingsRouter.get("/", optionalAuth, async (req, res) => {
   }
   // The page is the same for everyone who sends these filters (and qualifies with the same score), so it is cached
   // by those alone: no user ID in the key, nothing viewer-specific in the body.
+  // The key holds every parsed filter (minOwnerRating and includeUnratedOwners included).
   const { value, hit } = await cached(keyOf({ f, mine }), config.CACHE_SEARCH_TTL_SECONDS, async () => {
+    const byOwner = await ownerRatingWhere(f);
+    if (byOwner) (where.AND as Prisma.ListingWhereInput[]).push(byOwner);
     // Two plain reads; no transaction needed (a transaction holds one connection for
     // BEGIN/count/findMany/COMMIT and must win a connection within maxWait).
     const [total, rows] = await Promise.all([

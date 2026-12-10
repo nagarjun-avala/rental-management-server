@@ -160,6 +160,10 @@ export const listingSearchSchema = z.object({
   minHomeRating: z.coerce.number().min(1).max(5).optional(),
   /** With minHomeRating: also keep homes that have no reviews yet. */
   includeUnrated: boolParam.optional(),
+  /** Reviews: only homes whose owner's tenant rating is at least this (1-5). Owner ratings are public (D5.2). */
+  minOwnerRating: z.coerce.number().min(1).max(5).optional(),
+  /** With minOwnerRating: also keep homes whose owner has no reviews yet. */
+  includeUnratedOwners: boolParam.optional(),
   sort: z.enum(SEARCH_SORTS).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),

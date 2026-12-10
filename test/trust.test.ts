@@ -183,6 +183,15 @@ describe("Phase 5 reviews (double-blind, weighted)", () => {
     expect(f4.body.items.map((i: { id: string }) => i.id)).toEqual([fresh.id]);
     const f4u = await api().get("/listings").query({ kind: "RENT", minHomeRating: 4, includeUnrated: "true" });
     expect(f4u.body.items.map((i: { id: string }) => i.id).sort()).toEqual([fresh.id, unrated.id].sort());
+    // Owner rating filter (public, D5.2): the owner rated 4 passes 4★+, not 4.5★+; unrated owners only on request.
+    const o4 = await api().get("/listings").query({ kind: "RENT", minOwnerRating: 4 });
+    expect(o4.body.items.map((i: { id: string }) => i.id)).toEqual([fresh.id]);
+    expect((await api().get("/listings").query({ kind: "RENT", minOwnerRating: 4.5 })).body.items).toEqual([]);
+    const o45u = await api().get("/listings").query({ kind: "RENT", minOwnerRating: 4.5, includeUnratedOwners: "true" });
+    expect(o45u.body.items.map((i: { id: string }) => i.id)).toEqual([unrated.id]);
+    const o4u = await api().get("/listings").query({ kind: "RENT", minOwnerRating: 4, includeUnratedOwners: "true", minHomeRating: 4 });
+    expect(o4u.body.items.map((i: { id: string }) => i.id)).toEqual([fresh.id]);
+    expect((await api().get("/listings").query({ kind: "RENT", minOwnerRating: 6 })).status).toBe(400);
     const d = await api().get(`/listings/${fresh.id}`);
     expect(d.body).toMatchObject({ homeRating: { average: 5, count: 1 }, ownerRating: { average: 4, count: 1 } });
     const hr = await api().get(`/listings/${fresh.id}/reviews`);
@@ -377,6 +386,15 @@ describe("Phase 5 agreement, owner income report and admin reports", () => {
     const row = r.body.rows.find((x: { propertyId: string }) => x.propertyId === property.id);
     expect(row.receivedPaise).toBeGreaterThanOrEqual(inv.totalPaise);
     expect(row.occupiedDays).toBeGreaterThan(0);
+    // The home was added today with a lease backdated 40 days: tracked from the lease start, so no vacant days.
+    expect(row.vacantDays).toBe(0);
+    // A home added today with no lease is vacant for today only, not since 1 April.
+    const empty = await createProperty(owner.token);
+    const today = istDay(0);
+    const fyNow = Number(today.slice(5, 7)) >= 4 ? Number(today.slice(0, 4)) : Number(today.slice(0, 4)) - 1;
+    const r2 = await api().get(`/reports/income?fy=${fyNow}&propertyId=${empty.id}`).set(auth(owner));
+    expect(r2.body.rows).toHaveLength(1);
+    expect(r2.body.rows[0]).toMatchObject({ occupiedDays: 0, vacantDays: 1 });
     const csv = await api().get(`/reports/income?fy=${fy}&format=csv`).set(auth(owner));
     expect(csv.headers["content-type"]).toMatch(/text\/csv/);
     expect(csv.text.split("\n")[0]).toMatch(/^Property,Rent billed/);

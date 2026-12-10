@@ -215,8 +215,7 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
   const end = new Date(to);
   const today = istToday();
   const elapsedEnd = minDate(end, today);
-  const elapsedDays = elapsedEnd >= start ? daysBetween(start, elapsedEnd) + 1 : 0;
-  const props = await prisma.property.findMany({ where: { ownerId, deletedAt: null, ...(propertyId ? { id: propertyId } : {}) }, select: { id: true, title: true }, orderBy: { createdAt: "asc" } });
+  const props = await prisma.property.findMany({ where: { ownerId, deletedAt: null, ...(propertyId ? { id: propertyId } : {}) }, select: { id: true, title: true, createdAt: true }, orderBy: { createdAt: "asc" } });
   const rowsOut: OwnerIncomeRow[] = [];
   for (const p of props) {
     const [inv, paid, settlements, leases] = await Promise.all([
@@ -233,6 +232,12 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
       const b = minDate(lEnd, elapsedEnd);
       for (let d = a.getTime(); d <= b.getTime(); d += 86_400_000) covered.add(d);
     }
+    // Vacant days: only days the owner had the home on HomeLedger, i.e. from the day it was added (or an earlier,
+    // backdated lease start) to today or the year's end. Before that the home wasn't vacant, just not listed here.
+    const firstLease = leases.reduce<Date | null>((a, l) => (a == null || l.startDate < a ? l.startDate : a), null);
+    const added = istToday(p.createdAt);
+    const trackedFrom = maxDate(start, firstLease && firstLease < added ? firstLease : added);
+    const trackedDays = elapsedEnd >= trackedFrom ? daysBetween(trackedFrom, elapsedEnd) + 1 : 0;
     const sum = (f: (x: (typeof inv)[number]) => number) => inv.reduce((a, x) => a + f(x), 0);
     rowsOut.push({
       propertyId: p.id,
@@ -245,7 +250,7 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
       depositDeductionsPaise: settlements.reduce((a, s) => a + s.deductionsPaise, 0),
       outstandingPaise: sum((x) => (x.status === "ISSUED" || x.status === "PARTLY_PAID" ? x.totalPaise - x.paidPaise : 0)),
       occupiedDays: covered.size,
-      vacantDays: Math.max(0, elapsedDays - covered.size),
+      vacantDays: Math.max(0, trackedDays - covered.size),
     });
   }
   const keys = ["rentBilledPaise", "maintenanceBilledPaise", "receivedPaise", "creditsPaise", "lateFeesPaise", "depositDeductionsPaise", "outstandingPaise", "occupiedDays", "vacantDays"] as const;
@@ -289,6 +294,6 @@ export function ownerIncomePdf(r: OwnerIncomeReportDTO, ownerName: string) {
       ],
       r.rows.map((x) => [x.title, rs(x.rentBilledPaise + x.maintenanceBilledPaise + x.lateFeesPaise), rs(x.receivedPaise), rs(x.creditsPaise), rs(x.outstandingPaise), `${x.occupiedDays} / ${x.vacantDays}`]),
     );
-    footer(doc, `Generated ${day(r.generatedAt)} from invoices and payments recorded in HomeLedger (rent invoices only; deposits are not income). Vacant days count only the part of the year that has passed.  Not tax advice. Amounts in Indian rupees.`);
+    footer(doc, `Generated ${day(r.generatedAt)} from invoices and payments recorded in HomeLedger (rent invoices only; deposits are not income). Vacant days count only the part of the year that has passed, from the day each home was added.  Not tax advice. Amounts in Indian rupees.`);
   });
 }
