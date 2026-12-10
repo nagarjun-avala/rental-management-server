@@ -1,5 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client";
 import type { ListingSearch } from "../../contracts";
+import { prisma } from "../../lib/prisma";
 
 /** Builds the Prisma query for public listing search. Only ACTIVE listings on live properties are searchable. */
 export function buildSearch(f: ListingSearch): { where: Prisma.ListingWhereInput; orderBy: Prisma.ListingOrderByWithRelationInput[] } {
@@ -46,4 +47,20 @@ export function buildSearch(f: ListingSearch): { where: Prisma.ListingWhereInput
             : [{ publishedAt: "desc" }];
   orderBy.push({ id: "asc" }); // stable pagination
   return { where, orderBy };
+}
+
+/**
+ * Owner rating filter (minOwnerRating). The owner's rating is the same average shown on search cards
+ * (ratingSummary: every revealed review of the owner), so the filter and the card always agree. Owner ratings are
+ * public to all tenants (D5.2), so this adds nothing viewer-specific and the result can share the search cache.
+ * Prisma can't filter on an aggregate of another table, so the rated owners are read first.
+ */
+export async function ownerRatingWhere(f: Pick<ListingSearch, "minOwnerRating" | "includeUnratedOwners">): Promise<Prisma.ListingWhereInput | null> {
+  if (f.minOwnerRating == null) return null;
+  const rows = await prisma.review.groupBy({ by: ["rateeId"], where: { raterRole: "TENANT", visibleAt: { not: null } }, _avg: { rating: true } });
+  // Compare on the rounded average the card shows (one decimal), so a "4.0" owner passes a 4★+ filter.
+  const passing = rows.filter((r) => r._avg.rating != null && Math.round(r._avg.rating * 10) / 10 >= f.minOwnerRating!).map((r) => r.rateeId);
+  if (!f.includeUnratedOwners) return { property: { ownerId: { in: passing } } };
+  const rated = rows.map((r) => r.rateeId);
+  return { OR: [{ property: { ownerId: { in: passing } } }, { property: { ownerId: { notIn: rated } } }] };
 }
