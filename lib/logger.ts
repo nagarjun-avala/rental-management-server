@@ -97,9 +97,13 @@ function service(): string {
  * the full req/res objects are hidden because the message already says what they hold.
  * Colors are on unless NO_COLOR is set; LOG_PRETTY=false turns this off and logs JSON.
  */
+type Paint = (text: string) => string;
+type Colors = Record<"red" | "yellow" | "cyan" | "green" | "gray" | "bold" | "magenta" | "white", Paint>;
+
 function prettyStream(): DestinationStream | undefined {
   if (env !== "development" || process.env.LOG_PRETTY === "false") return undefined;
-  let pretty: typeof import("pino-pretty");
+  // Typed by hand: production builds install no devDependencies, so pino-pretty's types are absent there.
+  let pretty: { build: (options: Record<string, unknown>) => DestinationStream };
   try {
     pretty = require("pino-pretty");
   } catch {
@@ -110,7 +114,7 @@ function prettyStream(): DestinationStream | undefined {
     colorize,
     translateTime: "SYS:HH:MM:ss.l",
     ignore: "pid,hostname,service,env,req,res,responseTime,reqId",
-    messageFormat: (log, messageKey, _level, { colors: c }) => {
+    messageFormat: (log: Record<string, unknown>, messageKey: string, _level: string, { colors: c }: { colors: Colors }) => {
       const msg = String(log[messageKey] ?? "");
       const reqId = typeof log.reqId === "string" ? c.gray(` ${log.reqId.slice(0, 8)}`) : "";
       const res = log.res as { statusCode?: number } | undefined;
