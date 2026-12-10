@@ -106,6 +106,15 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - Disabled accounts only get `account.*` emails.
 - With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
 
+## Passwords
+
+- **Forgot / reset** (`modules/auth/password.ts`): `POST /auth/password/forgot {email}` always answers `202` with the same message, and does the work after responding, so it can't be used to find out which emails have accounts. For an active owner or tenant it saves a `password_reset_tokens` row and queues the email in the email outbox (no in-app notification). The link is `<OWNER_APP_URL or TENANT_APP_URL>/reset-password#token=...`, picked by the account's role; the token is in the `#fragment` so it never reaches the app host's logs. It is an HMAC of the row id with a key derived from `JWT_ACCESS_SECRET`, and only its SHA-256 is stored. Links last 30 minutes, work once, are only accepted from their own app, and a newer link voids older ones. Limits: 5 requests per IP per 15 minutes, and per account one link a minute and 5 an hour (extra requests are dropped silently).
+- `POST /auth/password/reset {token, password}` sets the password, revokes every refresh session, voids other links, and sends an `account.password_changed` notice (in-app + email). The apps then send the user to sign in.
+- **Change** `POST /auth/password/change {currentPassword, newPassword}` (signed in): keeps the session of the refresh cookie sent with it, revokes the rest, voids reset links, sends the same notice.
+- **Admins** `POST /admin/auth/password {currentPassword, newPassword}` (12+ characters): keeps this session, revokes the admin's others, writes `admin.password.change` to the audit log. No admin reset by email yet.
+- Already-issued access tokens stay valid until they expire (`ACCESS_TOKEN_TTL_SECONDS`, 15 minutes by default).
+- Needs email set up (`EMAIL_DRIVER`); without it, forgot-password requests are logged as a warning and nothing is sent. With `EMAIL_DRIVER=log` the link appears in the server log (development only).
+
 ## Caching
 
 `lib/cache.ts` keeps short-lived copies of hot reads so they skip the database. The database stays the source of truth.
@@ -138,7 +147,7 @@ Every request from a frontend carries `X-HomeLedger-App: tenant | owner | admin`
 
 | Prefix | What |
 |---|---|
-| `/auth` | Register, login, refresh, logout, `me` for owners and tenants. Short-lived JWT access token plus a rotating, hashed refresh token in an httpOnly cookie; reuse of an old refresh token revokes the session family. |
+| `/auth` | Register, login, refresh, logout, `me` for owners and tenants. Short-lived JWT access token plus a rotating, hashed refresh token in an httpOnly cookie; reuse of an old refresh token revokes the session family. Passwords: `POST /auth/password/forgot` (always 202, same answer for any email), `/password/reset` (one-time emailed link, 30 minutes, signs out everywhere) and `/password/change` (signed in, needs the current password, signs out other sessions). See [Passwords](#passwords). |
 | `/properties` | Owner's properties; photo upload URLs, confirm, reorder, delete |
 | `/listings` | Public search and listing pages; owner's own listings (`/mine`), create, edit, status changes; tenant enquiries and reports on a listing |
 | `/enquiries` | Tenant's sent enquiries, owner's received enquiries, status updates |

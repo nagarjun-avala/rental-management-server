@@ -4,8 +4,9 @@ import rateLimit from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import type { Admin } from "../../generated/prisma/client";
 import { config } from "../../config";
-import { ADMIN_APP, ADMIN_ROLE_PERMISSIONS, APP_HEADER, adminLoginSchema, type AdminDTO } from "../../contracts";
+import { ADMIN_APP, ADMIN_ROLE_PERMISSIONS, APP_HEADER, adminChangePasswordSchema, adminLoginSchema, type AdminDTO } from "../../contracts";
 import { badRequest, notFound, unauthorized } from "../../lib/errors";
+import { recordAudit } from "./audit";
 import { parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { hashToken, newOpaqueToken, signAdminToken } from "../../lib/tokens";
@@ -116,4 +117,35 @@ adminAuthRouter.get("/me", requireAdmin, async (req, res) => {
   const a = await prisma.admin.findUnique({ where: { id: currentAdmin(req).id } });
   if (!a) throw notFound("Admin");
   res.json({ admin: adminDTO(a) });
+});
+
+/** An admin changes their own password. Their other sessions are signed out; this one stays. Recorded in the audit log. */
+adminAuthRouter.post("/password", limiter, requireAdmin, async (req, res) => {
+  checkHeader(req);
+  const input = parse(adminChangePasswordSchema, req.body);
+  const admin = await prisma.admin.findUnique({ where: { id: currentAdmin(req).id } });
+  if (!admin || !admin.isActive) throw unauthorized("Session expired");
+  if (!(await bcrypt.compare(input.currentPassword, admin.passwordHash))) {
+    throw badRequest("Your current password is incorrect", { formErrors: [], fieldErrors: { currentPassword: ["Your current password is incorrect"] } });
+  }
+  if (await bcrypt.compare(input.newPassword, admin.passwordHash)) {
+    throw badRequest("Choose a new password that is different from your current one", {
+      formErrors: [],
+      fieldErrors: { newPassword: ["Choose a password different from your current one"] },
+    });
+  }
+  const presented = req.cookies?.[COOKIE];
+  const current = presented ? await prisma.adminSession.findUnique({ where: { tokenHash: hashToken(presented) }, select: { adminId: true, familyId: true } }) : null;
+  const keepFamily = current?.adminId === admin.id ? current.familyId : null;
+  const passwordHash = await bcrypt.hash(input.newPassword, 12);
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    await tx.admin.update({ where: { id: admin.id }, data: { passwordHash } });
+    await tx.adminSession.updateMany({
+      where: { adminId: admin.id, revokedAt: null, ...(keepFamily ? { familyId: { not: keepFamily } } : {}) },
+      data: { revokedAt: now },
+    });
+    await recordAudit(tx, req, { action: "admin.password.change", targetType: "admin", targetId: admin.id, targetLabel: admin.name });
+  });
+  res.status(204).end();
 });

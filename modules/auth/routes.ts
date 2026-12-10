@@ -1,12 +1,14 @@
 import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { config } from "../../config";
-import { APPS, APP_HEADER, loginSchema, registerSchema, type AppName } from "../../contracts";
+import { APPS, APP_HEADER, changePasswordSchema, forgotPasswordSchema, loginSchema, registerSchema, resetPasswordSchema, type AppName } from "../../contracts";
+import { logger } from "../../lib/logger";
 import { badRequest, notFound } from "../../lib/errors";
 import { parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth } from "../../middleware/auth";
 import * as auth from "./service";
+import * as password from "./password";
 
 export const authRouter = Router();
 
@@ -16,6 +18,15 @@ const limiter = rateLimit({
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: { code: "RATE_LIMITED", message: "Too many attempts. Try again in a few minutes." } },
+});
+
+/** Forgot password: per IP, on top of the per-account throttle in password.ts. */
+const forgotLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: config.NODE_ENV === "test" ? 10_000 : 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: { code: "RATE_LIMITED", message: "Too many reset requests. Try again in a few minutes." } },
 });
 
 /** Each frontend sends X-HomeLedger-App. The custom header also forces a CORS preflight, which blocks CSRF on cookie routes. */
@@ -80,4 +91,38 @@ authRouter.get("/me", requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: authUser(req).sub } });
   if (!user) throw notFound("User");
   res.json({ user: auth.toUserDTO(user) });
+});
+
+// ---------- Passwords ----------
+export const FORGOT_PASSWORD_MESSAGE = "If an account uses this email, we've sent a link to reset its password. It works for 30 minutes.";
+
+/**
+ * Always 202 with the same body, and the work happens after the response, so neither the answer nor its timing
+ * shows whether the email has an account. The emailed link opens the app for the account's role.
+ */
+authRouter.post("/password/forgot", forgotLimiter, async (req, res) => {
+  appOf(req);
+  const { email } = parse(forgotPasswordSchema, req.body);
+  const job = password.requestPasswordReset(email, req.ip).catch((err) => logger.error({ err }, "Password reset request failed"));
+  // Tests wait for the work so they can check what was queued.
+  if (config.NODE_ENV === "test") await job;
+  res.status(202).json({ message: FORGOT_PASSWORD_MESSAGE });
+});
+
+authRouter.post("/password/reset", limiter, async (req, res) => {
+  const app = appOf(req);
+  const input = parse(resetPasswordSchema, req.body);
+  await password.resetPassword(input, app);
+  // Every session was revoked, including any in this browser.
+  res.clearCookie(cookieName(app), { path: "/" });
+  res.status(204).end();
+});
+
+authRouter.post("/password/change", limiter, requireAuth, async (req, res) => {
+  const app = appOf(req);
+  const claims = authUser(req);
+  if (claims.app !== app) throw badRequest(`Missing or invalid ${APP_HEADER} header`);
+  const input = parse(changePasswordSchema, req.body);
+  await password.changePassword(claims.sub, input, req.cookies?.[cookieName(app)]);
+  res.status(204).end();
 });
