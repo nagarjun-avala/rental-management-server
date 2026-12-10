@@ -28,11 +28,15 @@ const indianPhone = z
 const pincode = z.string().regex(/^[1-9]\d{5}$/, "Enter a 6-digit PIN code");
 
 // ---------- Auth ----------
+/** Password rule for owner and tenant accounts (sign-up, reset, change). Admins need 12+ (adminPasswordRule). */
+export const passwordRule = z.string().min(8, "At least 8 characters").max(128, "At most 128 characters");
+export const PASSWORD_MIN_LENGTH = 8;
+
 export const registerSchema = z.object({
   name: z.string().trim().min(2).max(80),
   email: z.string().trim().toLowerCase().email(),
   phone: indianPhone.optional(),
-  password: z.string().min(8, "At least 8 characters").max(128),
+  password: passwordRule,
   role: z.enum(SIGNUP_ROLES),
 });
 export type RegisterInput = z.infer<typeof registerSchema>;
@@ -42,6 +46,29 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
+
+/** POST /auth/password/forgot. Always answers 202 with the same body, whether or not the email has an account. */
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),
+});
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+/** POST /auth/password/reset, with the token from the emailed link (it arrives in the link's #fragment). */
+export const resetPasswordSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: passwordRule,
+});
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+/** POST /auth/password/change (signed in). Other sessions are signed out; this one stays. */
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  newPassword: passwordRule,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
+/** Minutes a password reset link stays valid. */
+export const PASSWORD_RESET_TTL_MINUTES = 30;
 
 // ---------- Properties ----------
 export const propertyInputSchema = z.object({
@@ -302,11 +329,14 @@ export type AdminAuditQuery = z.infer<typeof adminAuditQuerySchema>;
 // ---------- Admin accounts ----------
 export const adminLoginSchema = loginSchema;
 
+export const adminPasswordRule = z.string().min(12, "At least 12 characters").max(128, "At most 128 characters");
+export const ADMIN_PASSWORD_MIN_LENGTH = 12;
+
 export const adminCreateSchema = z.object({
   name: z.string().trim().min(2).max(80),
   email: z.string().trim().toLowerCase().email(),
   role: z.enum(ADMIN_ROLES),
-  password: z.string().min(12, "At least 12 characters").max(128),
+  password: adminPasswordRule,
 });
 export type AdminCreateInput = z.infer<typeof adminCreateSchema>;
 
@@ -314,3 +344,10 @@ export const adminUpdateSchema = z
   .object({ role: z.enum(ADMIN_ROLES).optional(), isActive: z.boolean().optional(), note })
   .refine((v) => v.role !== undefined || v.isActive !== undefined, "Change the role or the status");
 export type AdminUpdateInput = z.infer<typeof adminUpdateSchema>;
+
+/** POST /admin/auth/password: an admin changes their own password. Their other sessions are signed out. */
+export const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  newPassword: adminPasswordRule,
+});
+export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;

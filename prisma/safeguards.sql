@@ -236,3 +236,12 @@ ALTER TABLE "kyc_documents" DROP CONSTRAINT IF EXISTS "kyc_documents_last4";
 ALTER TABLE "kyc_documents" ADD CONSTRAINT "kyc_documents_last4" CHECK ("last4" IS NULL OR length("last4") = 4);
 ALTER TABLE "kyc_profiles" DROP CONSTRAINT IF EXISTS "kyc_profiles_pan_format";
 ALTER TABLE "kyc_profiles" ADD CONSTRAINT "kyc_profiles_pan_format" CHECK ("pan" IS NULL OR "pan" ~ '^[A-Z]{5}[0-9]{4}[A-Z]$');
+
+-- ===========================================================================
+-- Account: password reset emails
+-- ===========================================================================
+
+-- An email is either for an in-app notification or for a password reset link, never both or neither.
+ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_source";
+ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_source"
+  CHECK (("notificationId" IS NULL) <> ("passwordResetId" IS NULL));

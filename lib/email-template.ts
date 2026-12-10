@@ -44,11 +44,16 @@ export interface EmailContent {
   title: string;
   body: string;
   link: string | null;
+  /** Full URL for the button, instead of `link` inside the user's app (password reset links). */
+  url?: string;
+  /** Button text. Default "Open in HomeLedger". */
+  button?: string;
 }
 
 export function renderEmail(n: EmailContent): EmailMessage {
   const app = appUrlFor(n.role);
-  const url = n.link ? `${app}${n.link.startsWith("/") ? "" : "/"}${n.link}` : `${app}/dashboard`;
+  const url = n.url ?? (n.link ? `${app}${n.link.startsWith("/") ? "" : "/"}${n.link}` : `${app}/dashboard`);
+  const button = n.button ?? "Open in HomeLedger";
   const settings = `${app}/settings/notifications`;
   const info = NOTIFICATION_CATEGORY_INFO[n.category];
   const unsub = info.essential ? null : unsubscribeUrl(n.userId, n.category);
@@ -64,7 +69,7 @@ export function renderEmail(n: EmailContent): EmailMessage {
     n.title,
     ...(n.body ? ["", n.body] : []),
     "",
-    `Open in HomeLedger: ${url}`,
+    `${button}: ${url}`,
     "",
     "--",
     why,
@@ -82,7 +87,7 @@ export function renderEmail(n: EmailContent): EmailMessage {
 <p style="margin:0 0 14px;font-size:15px;color:#475569">Hi ${esc(first)},</p>
 <h1 style="margin:0 0 10px;font-size:20px;line-height:1.35;color:#0f172a">${esc(n.title)}</h1>
 ${n.body ? `<p style="margin:0 0 22px;font-size:15px;line-height:1.55;color:#334155;white-space:pre-line">${esc(n.body)}</p>` : `<div style="height:12px"></div>`}
-<a href="${esc(url)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:11px 20px;border-radius:10px">Open in HomeLedger</a>
+<a href="${esc(url)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:11px 20px;border-radius:10px">${esc(button)}</a>
 </td></tr>
 <tr><td style="padding:16px 8px;font-size:12px;line-height:1.6;color:#64748b;text-align:center">
 ${esc(why)}<br>
