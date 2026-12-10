@@ -1,19 +1,34 @@
 # HomeLedger server
 
-The REST API behind the tenant, owner and admin apps. Express 5 (TypeScript), PostgreSQL through Prisma 6.19, photos in S3-compatible storage (or local disk in development), rent payments through Razorpay (or a mock gateway in development), and a BullMQ worker on Redis for daily billing. Part of the [HomeLedger repo](../README.md).
+The REST API behind the tenant, owner and admin apps. Express 5 (TypeScript), PostgreSQL through Prisma 7, photos in S3-compatible storage (or local disk in development), rent payments through Razorpay (or a mock gateway in development), and a BullMQ worker on Redis for daily billing. Part of the [HomeLedger repo](../README.md).
 
 ## Run it
 
-Needs Node 20+, PostgreSQL 16 and Redis 7 (`docker compose up -d postgres minio redis` from the repo root starts all three). Redis is only needed by the worker.
+Needs Node 20+ and Docker (for a local PostgreSQL 16). Redis 7 is only needed by the worker.
 
 ```bash
-cp .env.example .env          # set DATABASE_URL and JWT_ACCESS_SECRET
+cp .env.example .env          # DATABASE_URL already points at the local Docker Postgres
 npm install                   # also runs prisma generate
-npm run db:push               # prisma db push + database safeguards
-npm run db:seed               # demo users, admins, properties and listings
+npm run db:setup              # start Postgres in Docker, db push + safeguards, demo data
 npm run dev                   # http://localhost:4000, reloads on change
-npm run worker                # second terminal: daily billing job (needs Redis)
 ```
+
+For the worker, start Redis too: `docker compose up -d redis`, then `npm run worker` in a second terminal.
+
+### Local database (Docker)
+
+`docker-compose.yml` runs `postgres:16-alpine` (the same major version as CI) on `127.0.0.1:5432`, user, password and database all `homeledger`. On first start it also creates `homeledger_test` for `npm test`. Data is kept in a Docker volume between restarts. Compose is for development only: Render and CI don't use it.
+
+| Command | What it does |
+| --- | --- |
+| `npm run db:up` | Start Postgres and wait until it is ready |
+| `npm run db:setup` | `db:up`, then `db:push` (schema + safeguards), then `db:seed`. Safe to run again |
+| `npm run db:reset` | Delete the local database volume and run `db:setup` from scratch |
+| `npm run db:down` | Stop the containers (data is kept) |
+
+If port 5432 is taken on your machine, start it with another port, e.g. `POSTGRES_PORT=5433 npm run db:setup`, and use `localhost:5433` in `DATABASE_URL`. If you created the volume before this file added the test database, run `npm run db:reset` (or `docker compose exec postgres createdb -U homeledger homeledger_test`).
+
+Using a remote database instead (staging, Render, a hosted Postgres)? Put its URL in `DATABASE_URL` with `?sslmode=verify-full` so the connection is encrypted and the server certificate is checked. Expect it to be slow if it is far away: every query pays the round trip, so a page that runs 10 queries against a database 300 ms away takes 3 s or more. Keep the API and the database in the same region.
 
 Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 

@@ -1,0 +1,38 @@
+# Local development services. Not used by Render or CI.
+#   npm run db:up      start Postgres (and wait until it is healthy)
+#   npm run db:setup   start Postgres, sync the schema, apply safeguards, load demo data
+# Data lives in the "pgdata" volume; `npm run db:reset` wipes it and sets everything up again.
+name: homeledger-server
+
+services:
+  postgres:
+    # Same major version as CI (.github/workflows/ci.yml). Change both together.
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: homeledger
+      POSTGRES_PASSWORD: homeledger
+      POSTGRES_DB: homeledger
+    ports:
+      # Set POSTGRES_PORT if 5432 is already taken on your machine (and change DATABASE_URL to match).
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Creates homeledger_test for `npm test` on first start.
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homeledger -d homeledger"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Only needed by `npm run worker` (BullMQ). Start it with `docker compose up -d redis`.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    profiles: ["worker"]
+
+volumes:
+  pgdata:
