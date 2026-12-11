@@ -36,7 +36,7 @@ import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { newKey } from "../maintenance/shared";
 import { queueScoreRefresh } from "../scores/hooks";
 import { kycProvider } from "./provider";
-import { badgesFor, decideDocument, docTypeAllowed, documentDTO, maskPan, referenceDTO, stepsFor } from "./service";
+import { badgesFor, decideDocument, docTypeAllowed, documentDTO, maskPan, panFields, panHash, referenceDTO, stepsFor, verifiedPanOwners } from "./service";
 
 export const kycRouter = Router();
 export const referencesRouter = Router();
@@ -92,7 +92,7 @@ kycRouter.post("/documents", async (req, res) => {
   }
   if (input.type === "ID_PAN") {
     // The same PAN verified on another account is a red flag for admins, not a hard stop (shared family PAN cards happen).
-    const other = await prisma.kycProfile.count({ where: { pan: input.pan, userId: { not: me.sub }, panVerifiedAt: { not: null } } });
+    const other = ((await verifiedPanOwners([panHash(input.pan!)])).get(panHash(input.pan!)) ?? []).filter((u) => u !== me.sub).length;
     if (other) logger.warn({ userId: me.sub }, "PAN already verified on another account");
   }
   const pending = await prisma.kycDocument.findFirst({ where: { userId: me.sub, type: input.type, status: "PENDING" }, select: { id: true } });
@@ -103,7 +103,8 @@ kycRouter.post("/documents", async (req, res) => {
     ...(input.employer ? { employer: input.employer } : {}),
     ...(input.propertyId ? { propertyId: input.propertyId, propertyTitle } : {}),
     ...(input.note ? { note: input.note } : {}),
-    ...(input.pan ? { pan: input.pan } : {}),
+    // Tenants: only last4 (on the document) and a hash; owners keep the full PAN for HRA receipts.
+    ...(input.pan ? panFields(me.role, input.pan) : {}),
   };
   let doc;
   try {

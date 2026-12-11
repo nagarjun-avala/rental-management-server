@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../lib/prisma";
-import { expireDocuments } from "../modules/kyc/service";
+import { expireDocuments, trimStoredPans } from "../modules/kyc/service";
 import { runDueSchedules } from "../modules/reports/admin-reports";
 import { revealDueReviews } from "../modules/reviews/routes";
 import { flushScoreRefreshes } from "../modules/scores/hooks";
@@ -325,6 +325,44 @@ describe("Phase 5 KYC, references and badges", () => {
     expect(me.body.references[0].status).toBe("CONFIRMED");
     const ev = await prisma.scoreEvent.findFirstOrThrow({ where: { userId: tenant.user.id, sourceTable: "references" } });
     expect(ev).toMatchObject({ category: "VERIFICATION", outcome: 1, weight: 0.5 });
+  });
+
+  it("stores a tenant's PAN only as its last 4 characters and a hash, and still flags the same PAN on another account", async () => {
+    const tenant = await signup("TENANT");
+    const owner = await signup("OWNER");
+    const ts = await makeAdmin("TRUST_SAFETY");
+    const o = await submit(owner, "ID_PAN", { pan: "ABCDE1234F" });
+    await api().post(`/admin/kyc/documents/${o.body.id}/decide`).set(auth(ts)).send({ decision: "APPROVE" }).expect(200);
+    expect((await prisma.kycProfile.findUniqueOrThrow({ where: { userId: owner.user.id } })).pan).toBe("ABCDE1234F");
+
+    const t = await submit(tenant, "ID_PAN", { pan: "abcde1234f" });
+    expect(t.status).toBe(201);
+    expect(t.body).toMatchObject({ last4: "234F", details: { panMasked: "XXXXXX234F" } });
+    const row = await prisma.kycDocument.findUniqueOrThrow({ where: { id: t.body.id } });
+    expect(JSON.stringify(row)).not.toContain("ABCDE1234F");
+    expect((row.extracted as { panHash?: string }).panHash).toBeTruthy();
+    const queue = await api().get("/admin/kyc").set(auth(ts));
+    expect(queue.body.items.find((i: { id: string }) => i.id === t.body.id).flags).toContain("PAN already verified on another account");
+    await api().post(`/admin/kyc/documents/${t.body.id}/decide`).set(auth(ts)).send({ decision: "APPROVE" }).expect(200);
+    expect((await prisma.kycProfile.findUniqueOrThrow({ where: { userId: tenant.user.id } })).pan).toBeNull();
+  });
+
+  it("trims full PANs left on tenants' documents and profiles from before", async () => {
+    const tenant = await signup("TENANT");
+    const owner = await signup("OWNER");
+    const legacy = (userId: string, pan: string) =>
+      prisma.kycDocument.create({ data: { userId, type: "ID_PAN", key: `kyc/${userId}/pan.jpg`, contentType: "image/jpeg", sha256: userId, last4: pan.slice(-4), extracted: { pan } } });
+    const td = await legacy(tenant.user.id, "BXRPR4567K");
+    const od = await legacy(owner.user.id, "ABCPS1234F");
+    await prisma.kycProfile.create({ data: { userId: tenant.user.id, pan: "BXRPR4567K" } });
+    expect(await trimStoredPans()).toEqual({ documents: 1, profiles: 1 });
+    const t = (await prisma.kycDocument.findUniqueOrThrow({ where: { id: td.id } })).extracted as Record<string, string>;
+    expect(t.pan).toBeUndefined();
+    expect(t.panHash).toBeTruthy();
+    const o = (await prisma.kycDocument.findUniqueOrThrow({ where: { id: od.id } })).extracted as Record<string, string>;
+    expect(o).toMatchObject({ pan: "ABCPS1234F", panHash: expect.any(String) });
+    expect((await prisma.kycProfile.findUniqueOrThrow({ where: { userId: tenant.user.id } })).pan).toBeNull();
+    expect(await trimStoredPans()).toEqual({ documents: 0, profiles: 0 });
   });
 
   it("owner PAN + ownership approved: Compliance and KYC, listing badges, PAN on receipts", async () => {
