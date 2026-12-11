@@ -12,10 +12,12 @@ import {
   listingUpdateSchema,
   LISTING_STATUSES,
   scoreBandOf,
+  SCORE_SHARE_CONSENT_VERSION,
 } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { OWN_LISTING_MESSAGE, samePerson } from "../../lib/same-person";
 import { authUser, optionalAuth, requireAuth, requireRole } from "../../middleware/auth";
 import { enquiryDTO, enquiryInclude } from "../enquiries/serialize";
 import { cached, keyOf } from "../../lib/cache";
@@ -254,7 +256,7 @@ listingsRouter.post("/:id/enquiries", requireAuth, requireRole("TENANT"), async 
   const me = authUser(req);
   const l = await loadListing(param(req, "id"));
   if (l.status !== "ACTIVE") throw conflict("This listing is not accepting enquiries");
-  if (l.property.ownerId === me.sub) throw badRequest("You cannot enquire on your own listing");
+  if (await samePerson(l.property.ownerId, me.sub)) throw badRequest(OWN_LISTING_MESSAGE);
   const input = parse(enquiryInputSchema, req.body);
   if (input.moveInDate && l.kind === "SALE") throw badRequest("Move-in date applies to rent listings only");
   const existing = await prisma.enquiry.findUnique({ where: { listingId_fromUserId: { listingId: l.id, fromUserId: me.sub } } });
@@ -269,7 +271,7 @@ listingsRouter.post("/:id/enquiries", requireAuth, requireRole("TENANT"), async 
         scoreAtApply: tenant?.trustScore ?? null, offerKind: input.offerKind ?? null, offerNote: input.offerKind ? (input.offerNote ?? null) : null,
       },
     });
-    if (input.shareScore) await tx.scoreShare.create({ data: { enquiryId: created.id, tenantId: me.sub, ownerId: l.property.ownerId } });
+    if (input.shareScore) await tx.scoreShare.create({ data: { enquiryId: created.id, tenantId: me.sub, ownerId: l.property.ownerId, consentVersion: SCORE_SHARE_CONSENT_VERSION } });
     return tx.enquiry.findUniqueOrThrow({ where: { id: created.id }, include: enquiryInclude });
   });
   res.status(201).json(enquiryDTO(e));

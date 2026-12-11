@@ -34,7 +34,7 @@ Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 
 The schema is synced with `prisma db push` (there is no `prisma/migrations`). `db push` can't create partial unique indexes, CHECK constraints or triggers, so those live in `prisma/safeguards.sql` and must be applied after every push. See [Database safeguards](#database-safeguards).
 
-Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev`.
+Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), `manoj@homeledger.dev` (tenant), `kavya@homeledger.dev` (one email with both a tenant account and an owner account: sign in to each app separately), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev` (two-factor off). The seed never sends email, whatever `EMAIL_DRIVER` is set to.
 
 ## Scripts
 
@@ -45,7 +45,9 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm start` | Run the compiled server (`dist/server.js`) |
 | `npm run typecheck` | Type-check without emitting |
 | `npm test` | Vitest integration tests against a real Postgres (`homeledger_test`) |
-| `npm run db:push` | `prisma db push`, then `db:safeguards` |
+| `npm run db:push` | `db:prepush`, `prisma db push`, then `db:safeguards` |
+| `npm run db:prepush` | Apply `prisma/pre-push.sql` (idempotent steps `db push` needs first, e.g. a unique index it would otherwise refuse to add) |
+| `npm run db:prepush:start` | Same, from the compiled build, for Render's start command |
 | `npm run db:safeguards` | Apply `prisma/safeguards.sql` (reads `.env` if present). Safe to run again |
 | `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
 | `npm run db:seed` | Load demo data |
@@ -107,6 +109,20 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - Rent reminders come from the daily billing run: rent due in 3 days and rent overdue (tenant and owner), once per invoice (`rent_invoices.dueSoonSentAt` / `overdueSentAt`). New invoices, payments received, payments waiting for the owner, confirmed and rejected payments, lease sent/accepted/declined/notice/ended, listing takedowns and account disable/enable also notify.
 - Disabled accounts only get `account.*` emails.
 - With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
+
+## Consent log
+
+- Sign-up needs three separate ticked boxes, sent as `acceptTerms`, `acceptPrivacy` and `acceptHomeTrust` (each must be `true`). The account and one `consent_records` row per purpose are created together, with the text version (`contracts/legal.ts` `CONSENT_VERSIONS`), time, app, IP and browser.
+- `GET /auth/consents` returns the log and `missing`: purposes with no live consent to the current version (accounts made before the log or by a seed script, or after a text changed). The apps show a blocking "Before you continue" dialog until `POST /auth/consents { purposes }` is sent.
+- To ask everyone again after the Terms, Privacy notice or HomeTrust text changes, bump that purpose's version in `contracts/legal.ts` and sync the contracts. The texts are drafts pending lawyer review (`LEGAL_TEXTS_ARE_DRAFT`).
+- `consent_records` is append-only in the database (`consent_records_guard` in `prisma/safeguards.sql`): a consent can only be withdrawn once, and IP/browser blanked; rows can't be deleted.
+- Score sharing on an enquiry stores the version of the sharing text on `score_shares.consentVersion`; the box always starts unticked.
+
+## Your data: download and close account (Settings → Privacy)
+
+- `GET /auth/me/export`: everything about the account as a JSON attachment (secrets and storage keys stripped, other people's enquiries left out). 10 per hour per IP.
+- `GET /auth/me/close`: `{ canClose, blockers }`. Open leases, unpaid invoices, payments waiting for confirmation, open disputes, unsettled deposits and pending repair bills block closing.
+- `POST /auth/me/close { password, confirm: "DELETE" }`: withdraws every consent and erases personal data (`modules/privacy/service.ts`). The user row is kept and anonymized ("Deleted user", `deleted-<id>@deleted.invalid`, `closedAt` set, can't be re-enabled by admins) because leases, invoices, payments, the ledger, score events and the audit log point at it and are append-only. KYC files are deleted from storage; PAN, income, references, UPI ID, saved searches, notifications and enquiry messages are erased; live listings are archived. Logged as `user.account.close` in the admin audit log. The same email can sign up again.
 
 ## Passwords
 
@@ -233,12 +249,12 @@ Both scripts read `DATABASE_URL` from the environment, or from `.env` when there
 **On Render (free plan, no pre-deploy command):** set the web service's **Start Command** (Settings, Build & Deploy) to
 
 ```bash
-npx prisma db push && npm run db:safeguards:start && npm start
+npm run db:prepush:start && npx prisma db push && npm run db:safeguards:start && npm start
 ```
 
-so every deploy and restart syncs the schema, applies the safeguards, then starts the API. Both steps are quick and change nothing when the database is already up to date. If `db push` would lose data, or a safeguard can't be applied, the command stops before `npm start`: the deploy fails and the previous version keeps running, and the reason is in the Logs tab.
+so every deploy and restart runs `prisma/pre-push.sql` (steps `db push` needs first, such as creating a unique index on data already known to fit, so it doesn't stop on a data-loss warning), syncs the schema, applies the safeguards, then starts the API. Both steps are quick and change nothing when the database is already up to date. If `db push` would lose data, or a safeguard can't be applied, the command stops before `npm start`: the deploy fails and the previous version keeps running, and the reason is in the Logs tab.
 
-**On a paid plan:** put `npx prisma db push && npm run db:safeguards:start` in the **Pre-Deploy Command** instead and keep the Start Command as `npm start`.
+**On a paid plan:** put `npm run db:prepush:start && npx prisma db push && npm run db:safeguards:start` in the **Pre-Deploy Command** instead and keep the Start Command as `npm start`.
 
 Either way it runs after the build, so `dist/scripts/db-safeguards.js` exists, and the script only needs `pg` (a regular dependency). To run it by hand from your machine against Render's database, use its **External Database URL**:
 

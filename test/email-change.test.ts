@@ -153,7 +153,7 @@ describe("email change (owners and tenants)", () => {
 
   it("needs the right password and a new, free address", async () => {
     const t = await signup("TENANT");
-    const other = await signup("OWNER");
+    const other = await signup("TENANT");
     const wrong = await requestChange(t.token, "x@example.com", "wrong-password");
     expect(wrong.status).toBe(400);
     expect(wrong.body.error.details.fieldErrors.currentPassword).toBeTruthy();
@@ -167,11 +167,20 @@ describe("email change (owners and tenants)", () => {
     expect(await prisma.emailChangeRequest.count()).toBe(0);
   });
 
+  it("lets a tenant take an address an owner account uses (email is unique per role)", async () => {
+    const t = await signup("TENANT");
+    const o = await signup("OWNER");
+    expect((await requestChange(t.token, o.email)).status).toBe(202);
+    const { token } = await confirmLink(o.email);
+    expect((await confirm(token)).status).toBe(200);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: t.user.id } })).email).toBe(o.email);
+  });
+
   it("rejects the link if another account took the address before it was opened", async () => {
     const t = await signup("TENANT");
     await requestChange(t.token, "contested@example.com");
     const { token } = await confirmLink("contested@example.com");
-    await signup("OWNER", { email: "contested@example.com" });
+    await signup("TENANT", { email: "contested@example.com" });
     const r = await confirm(token);
     expect(r.status).toBe(409);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: t.user.id } })).email).toBe(t.email);

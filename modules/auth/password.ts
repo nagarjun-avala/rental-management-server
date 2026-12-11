@@ -47,11 +47,13 @@ export const resetUrlFor = (role: string, resetId: string) => `${appUrlFor(role)
 export const INVALID_RESET_LINK = "This reset link has expired or was already used. Ask for a new one.";
 
 /**
- * Queues a reset email if `email` belongs to an active owner or tenant account. Returns nothing the caller may
+ * Queues a reset email if `email` belongs to an active account of the app's role (owner or tenant). Returns nothing the caller may
  * show: the route answers the same way in every case so the form can't be used to find out who has an account.
  */
-export async function requestPasswordReset(email: string, ip?: string): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true, role: true, isActive: true } });
+export async function requestPasswordReset(email: string, app: AppName, ip?: string): Promise<void> {
+  // Email is unique per role: the form resets the account of the app it was sent from.
+  const role: Role = app === "owner" ? "OWNER" : "TENANT";
+  const user = await prisma.user.findUnique({ where: { email_role: { email, role } }, select: { id: true, role: true, isActive: true } });
   if (!user || !user.isActive) return;
   if (!emailEnabled()) {
     logger.warn({ userId: user.id }, "Password reset asked for, but no email provider is set up (EMAIL_DRIVER)");

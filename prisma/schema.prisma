@@ -17,6 +17,13 @@ enum Role {
   TENANT
 }
 
+/// Purposes a user consents to (contracts/legal.ts CONSENT_PURPOSES).
+enum ConsentPurpose {
+  TERMS
+  PRIVACY
+  HOMETRUST
+}
+
 enum PropertyType {
   APARTMENT
   INDEPENDENT_HOUSE
@@ -85,7 +92,9 @@ enum PhotoStatus {
 
 model User {
   id                String    @id @default(cuid())
-  email             String    @unique
+  /// Unique per role, not globally: one person can hold a tenant account and an owner account with the same email.
+  /// Each is a separate account (own password, KYC, HomeTrust score) and each app signs in to its own role.
+  email             String
   phone             String?
   name              String
   passwordHash      String
@@ -94,6 +103,9 @@ model User {
   /// Set when an admin disables the account (see admin_audit_log for who and why).
   disabledAt        DateTime?
   disabledReason    String?
+  /// Set when the user closed the account themselves (Settings → Privacy): consents withdrawn, personal data erased,
+  /// records the other party or the law needs kept under "Deleted user". Can't be re-enabled.
+  closedAt          DateTime?
   lastLoginAt       DateTime?
   /// Last password change (reset link or Settings → Security).
   passwordChangedAt DateTime?
@@ -127,14 +139,36 @@ model User {
   kycDocuments    KycDocument[]
   kycProfile      KycProfile?
   references      Reference[]
+  consents        ConsentRecord[]
 
   /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
   trustScore      Int?
   trustConfidence Float?
   trustScoreAt    DateTime?
 
+  @@unique([email, role])
   @@index([role, trustScore])
   @@map("users")
+}
+
+/// Consent log: one row each time a user consents to a purpose, with the version of the text they saw, when, and
+/// from where (IP and browser, as proof of consent). Rows are never edited except to set withdrawnAt; a renewed
+/// consent (new text version) is a new row.
+model ConsentRecord {
+  id          String         @id @default(cuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose     ConsentPurpose
+  version     String
+  givenAt     DateTime       @default(now())
+  /// "tenant" or "owner": the app the consent was given in.
+  app         String
+  ip          String?
+  userAgent   String?
+  withdrawnAt DateTime?
+
+  @@index([userId, purpose, givenAt])
+  @@map("consent_records")
 }
 
 /// Opaque refresh tokens, stored hashed. Rotated on every use; reusing a rotated token revokes its whole family.
@@ -1334,14 +1368,16 @@ model ScoreAppeal {
 
 /// A tenant lets the owner of a listing see their score and breakdown for one enquiry. Revocable.
 model ScoreShare {
-  id        String    @id @default(cuid())
-  enquiryId String    @unique
-  enquiry   Enquiry   @relation(fields: [enquiryId], references: [id])
-  tenantId  String
-  ownerId   String
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id             String    @id @default(cuid())
+  enquiryId      String    @unique
+  enquiry        Enquiry   @relation(fields: [enquiryId], references: [id])
+  tenantId       String
+  ownerId        String
+  /// Version of the score-sharing text the tenant ticked (contracts/legal.ts SCORE_SHARE_CONSENT_VERSION). createdAt is when.
+  consentVersion String?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([ownerId])
   @@map("score_shares")

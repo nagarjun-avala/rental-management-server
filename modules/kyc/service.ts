@@ -2,7 +2,9 @@
  * KYC: documents, the per-user verification summary (kyc_profiles), badges, and the one decision path that
  * both admins and (later) automatic providers use.
  */
-import type { KycDocType, KycDocument, Prisma } from "../../generated/prisma/client";
+import crypto from "node:crypto";
+import { Prisma, type KycDocType, type KycDocument } from "../../generated/prisma/client";
+import { config } from "../../config";
 import {
   BADGE_LABELS,
   KYC_DOC_INFO,
@@ -29,7 +31,55 @@ export const KYC_URL_TTL = 300;
 
 export const maskPan = (pan: string | null | undefined) => (pan ? `${pan.slice(0, 2)}XXXXX${pan.slice(-3)}` : null);
 
-type Extracted = { monthlyIncomePaise?: number; employer?: string; propertyId?: string; propertyTitle?: string; note?: string; pan?: string };
+type Extracted = { monthlyIncomePaise?: number; employer?: string; propertyId?: string; propertyTitle?: string; note?: string; pan?: string; panHash?: string };
+
+/**
+ * PAN storage (Advaith, 2026-12-11): owners' full PAN is kept (it goes on tenants' HRA rent receipts); tenants'
+ * PAN is never stored, only its last 4 characters (kyc_documents.last4) and a keyed hash, so admins can still see
+ * "PAN already verified on another account". The hash key comes from JWT_ACCESS_SECRET: rotating that secret only
+ * stops older documents matching new ones.
+ */
+const panKey = () => crypto.createHash("sha256").update(`pan-hash:${config.JWT_ACCESS_SECRET}`).digest();
+export const panHash = (pan: string) => crypto.createHmac("sha256", panKey()).update(pan.trim().toUpperCase()).digest("base64url");
+/** What a PAN document stores in `extracted`: the full PAN for owners only. */
+export const panFields = (role: "OWNER" | "TENANT", pan: string) => (role === "OWNER" ? { pan, panHash: panHash(pan) } : { panHash: panHash(pan) });
+
+/** Other users with an approved PAN document matching any of these hashes, by hash. */
+export async function verifiedPanOwners(hashes: string[]) {
+  const unique = [...new Set(hashes)];
+  if (!unique.length) return new Map<string, string[]>();
+  const rows = await prisma.kycDocument.findMany({
+    where: { type: "ID_PAN", status: "APPROVED", OR: unique.map((h) => ({ extracted: { path: ["panHash"], equals: h } })) },
+    select: { userId: true, extracted: true },
+  });
+  const out = new Map<string, string[]>();
+  for (const r of rows) {
+    const h = (r.extracted as Extracted).panHash!;
+    out.set(h, [...(out.get(h) ?? []), r.userId]);
+  }
+  return out;
+}
+
+/**
+ * One-off clean-up, safe to run on every start: tenants' PAN documents and profiles that still hold a full PAN keep
+ * only the hash (last4 is already on the document). Also gives owners' older PAN documents their hash.
+ */
+export async function trimStoredPans() {
+  const docs = await prisma.kycDocument.findMany({
+    where: { type: "ID_PAN", extracted: { path: ["panHash"], equals: Prisma.AnyNull } },
+    select: { id: true, extracted: true, user: { select: { role: true } } },
+  });
+  let trimmed = 0;
+  for (const d of docs) {
+    const x = d.extracted as Extracted;
+    if (!x.pan) continue;
+    const { pan, ...rest } = x;
+    await prisma.kycDocument.update({ where: { id: d.id }, data: { extracted: { ...rest, ...panFields(d.user.role, pan) } } });
+    if (d.user.role === "TENANT") trimmed += 1;
+  }
+  const profiles = await prisma.kycProfile.updateMany({ where: { pan: { not: null }, user: { role: "TENANT" } }, data: { pan: null } });
+  return { documents: trimmed, profiles: profiles.count };
+}
 
 export async function documentDTO(d: KycDocument, withFile = false): Promise<KycDocumentDTO> {
   const x = (d.extracted ?? {}) as Extracted;
@@ -45,7 +95,7 @@ export async function documentDTO(d: KycDocument, withFile = false): Promise<Kyc
       ...(x.employer ? { employer: x.employer } : {}),
       ...(x.propertyId ? { propertyId: x.propertyId, propertyTitle: x.propertyTitle } : {}),
       ...(x.note ? { note: x.note } : {}),
-      ...(x.pan ? { panMasked: maskPan(x.pan)! } : {}),
+      ...(x.pan ? { panMasked: maskPan(x.pan)! } : x.panHash && d.last4 ? { panMasked: `XXXXXX${d.last4}` } : {}),
     },
     rejectReason: d.rejectReason,
     expiresAt: d.expiresAt?.toISOString() ?? null,
@@ -95,13 +145,15 @@ export async function rebuildProfile(userId: string, tx: Tx = prisma) {
   const own = pick(OWNERSHIP_TYPES).at(-1);
   const pan = docs.filter((d) => d.type === "ID_PAN").at(-1);
   const prev = await tx.kycProfile.findUnique({ where: { userId } });
+  const role = (await tx.user.findUnique({ where: { id: userId }, select: { role: true } }))?.role;
   const data = {
     idVerifiedAt: id?.reviewedAt ?? null,
     idType: id?.type ?? null,
     incomeVerifiedAt: income?.reviewedAt ?? null,
     monthlyIncomePaise: income ? Number((income.extracted as Extracted).monthlyIncomePaise ?? 0) || null : null,
     ownershipVerifiedAt: own?.reviewedAt ?? null,
-    pan: pan ? ((pan.extracted as Extracted).pan ?? null) : null,
+    // Full PAN only for owners (HRA receipts); tenants' PAN isn't stored.
+    pan: pan && role === "OWNER" ? ((pan.extracted as Extracted).pan ?? null) : null,
     panVerifiedAt: pan?.reviewedAt ?? null,
     legalName: prev?.legalName ?? null,
   };

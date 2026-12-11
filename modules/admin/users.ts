@@ -100,6 +100,10 @@ adminUsersRouter.get("/:id", async (req, res) => {
         prisma.dispute.findMany({ where: { OR: [{ raisedById: id }, { againstId: id }] }, orderBy: { createdAt: "desc" }, take: 20 }),
       ])
     : [[], []];
+  const linkedAccount = await prisma.user.findUnique({
+    where: { email_role: { email: u.email, role: u.role === "OWNER" ? "TENANT" : "OWNER" } },
+    select: { id: true, role: true, name: true, isActive: true },
+  });
   const [tokens, enquiryCount, reportsFiled, properties, leases, history] = await Promise.all([
     prisma.refreshToken.findMany({
       where: { userId: id, revokedAt: null, expiresAt: { gt: now } },
@@ -150,6 +154,7 @@ adminUsersRouter.get("/:id", async (req, res) => {
     },
     enquiryCount,
     reportsFiled,
+    linkedAccount,
     properties: properties.map((p) => {
       const l = p.listings[0];
       return {
@@ -208,6 +213,7 @@ adminUsersRouter.post("/:id/active", requirePermission("users.disable"), async (
   const input = parse(adminSetActiveSchema, req.body);
   const target = await prisma.user.findUnique({ where: { id } });
   if (!target) throw notFound("User");
+  if (target.closedAt) throw conflict("This account was closed by its owner and its personal data erased. It can't be re-enabled; they can sign up again.");
   if (target.isActive === input.isActive) throw conflict(input.isActive ? "This account is already active" : "This account is already disabled");
 
   await prisma.$transaction(async (tx) => {

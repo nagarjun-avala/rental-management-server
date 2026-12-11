@@ -6,6 +6,7 @@ import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPE
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { OWN_LISTING_MESSAGE, samePerson } from "../../lib/same-person";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { billLease, voidInvoicesAfter } from "../billing/service";
 import { istToday } from "../../lib/dates";
@@ -145,8 +146,9 @@ leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
   if (listing.kind !== "RENT") throw badRequest("Leases can only be created from rent listings");
   if (!["ACTIVE", "PAUSED", "DRAFT"].includes(listing.status)) throw conflict(`This listing is ${listing.status.toLowerCase()}`);
 
-  const tenant = await prisma.user.findUnique({ where: { email: input.tenantEmail } });
-  if (!tenant || tenant.role !== "TENANT") throw badRequest("No tenant account with that email. Ask them to sign up in the tenant app first.");
+  const tenant = await prisma.user.findUnique({ where: { email_role: { email: input.tenantEmail, role: "TENANT" } } });
+  if (!tenant) throw badRequest("No tenant account with that email. Ask them to sign up in the tenant app first.");
+  if (await samePerson(me.sub, tenant.id)) throw badRequest("That's your own tenant account (same email as yours). You can't lease your property to yourself.");
   if (input.enquiryId) {
     const enq = await prisma.enquiry.findUnique({ where: { id: input.enquiryId } });
     if (!enq || enq.listingId !== listing.id || enq.fromUserId !== tenant.id) throw badRequest("Enquiry does not match this listing and tenant");
@@ -281,6 +283,8 @@ leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
   const { l, isTenant } = await loadForParty(req);
   if (!isTenant) throw forbidden();
   expect(l, "PENDING_TENANT");
+  // An email change could have made the two sides the same person after the lease was sent.
+  if (await samePerson(l.ownerId, l.tenantId)) throw badRequest(OWN_LISTING_MESSAGE);
   const out = await transition(l, ["PENDING_TENANT"], { status: "ACTIVE", tenantAcceptedAt: new Date() });
   await prisma.$transaction([
     prisma.listing.update({ where: { id: l.listingId }, data: { status: "LET" } }),
@@ -305,6 +309,8 @@ leasesRouter.post("/:id/decline", requireRole("TENANT"), async (req, res) => {
   const { l, isTenant } = await loadForParty(req);
   if (!isTenant) throw forbidden();
   expect(l, "PENDING_TENANT");
+  // An email change could have made the two sides the same person after the lease was sent.
+  if (await samePerson(l.ownerId, l.tenantId)) throw badRequest(OWN_LISTING_MESSAGE);
   const out = await transition(l, ["PENDING_TENANT"], { status: "CANCELLED" });
   await notify({ userId: l.ownerId, type: "lease.declined", title: `${l.tenant.name} declined the lease for ${l.property.title}`, link: `/leases/${l.id}` });
   res.json(out);

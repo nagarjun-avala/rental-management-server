@@ -17,11 +17,14 @@ export async function resetDb() {
   await prisma.$executeRawUnsafe(`UPDATE "platform_settings" SET "repairCreditCapBps" = 3000, "updatedById" = NULL`);
 }
 
+/** The three separate sign-up consent boxes, all ticked. */
+export const CONSENTS = { acceptTerms: true, acceptPrivacy: true, acceptHomeTrust: true } as const;
+
 let n = 0;
 export async function signup(role: "OWNER" | "TENANT", overrides: Record<string, unknown> = {}) {
   n += 1;
   const appName = role === "OWNER" ? "owner" : "tenant";
-  const body = { name: `${role} ${n}`, email: `${role.toLowerCase()}${n}@example.com`, password: "password123", role, ...overrides };
+  const body = { name: `${role} ${n}`, email: `${role.toLowerCase()}${n}@example.com`, password: "password123", role, ...CONSENTS, ...overrides };
   const res = await api().post("/auth/register").set("x-homeledger-app", appName).send(body);
   if (res.status !== 201) throw new Error(`signup failed: ${res.status} ${JSON.stringify(res.body)}`);
   const cookie = ([] as string[]).concat(res.headers["set-cookie"] ?? [])[0];

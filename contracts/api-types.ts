@@ -337,6 +337,8 @@ export interface AdminUserDetailDTO extends AdminUserRowDTO {
   };
   /** Phase 3: disputes this user raised or is named in. */
   disputes?: { id: string; number: string; kind: string; status: string; amountPaise: number | null; createdAt: string }[];
+  /** The same person's account in the other role (same email), if they have one. Separate account: own password, KYC and score. */
+  linkedAccount: { id: string; role: Role; name: string; isActive: boolean } | null;
 }
 
 export interface ListingReportDTO {

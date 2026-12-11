@@ -8,6 +8,8 @@ import {
   confirmEmailChangeSchema,
   emailChangeSchema,
   forgotPasswordSchema,
+  giveConsentsSchema,
+  closeAccountSchema,
   loginSchema,
   registerSchema,
   resetPasswordSchema,
@@ -26,6 +28,8 @@ import { authUser, requireAuth } from "../../middleware/auth";
 import * as auth from "./service";
 import * as password from "./password";
 import * as emailChange from "./email-change";
+import * as consents from "../consents/service";
+import * as privacy from "../privacy/service";
 
 export const authRouter = Router();
 
@@ -73,7 +77,7 @@ function send(res: Response, app: AppName, issued: { accessToken: string; refres
 authRouter.post("/register", limiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(registerSchema, req.body);
-  send(res, app, await auth.register(input, app, req.header("user-agent")), 201);
+  send(res, app, await auth.register(input, app, req.header("user-agent"), req.ip), 201);
 });
 
 authRouter.post("/login", limiter, async (req, res) => {
@@ -108,6 +112,58 @@ authRouter.get("/me", requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: authUser(req).sub } });
   if (!user) throw notFound("User");
   res.json({ user: auth.toUserDTO(user) });
+});
+
+// ---------- Consents (contracts/legal.ts) ----------
+/** The user's consent log and which purposes still need consent (none given, withdrawn, or the text changed). */
+authRouter.get("/consents", requireAuth, async (req, res) => {
+  res.json(await consents.consentStatus(authUser(req).sub));
+});
+
+/** Give consent again, after a text changed (or for accounts made before the consent log existed). */
+authRouter.post("/consents", requireAuth, async (req, res) => {
+  const claims = authUser(req);
+  const input = parse(giveConsentsSchema, req.body);
+  await consents.recordConsents(prisma, claims.sub, input.purposes, { app: claims.app, ip: req.ip, userAgent: req.header("user-agent") });
+  req.log.info({ purposes: input.purposes }, "Consents given");
+  res.status(201).json(await consents.consentStatus(claims.sub));
+});
+
+// ---------- Your data (Settings → Privacy) ----------
+const exportLimiter = rateLimit({
+  windowMs: 60 * 60_000,
+  limit: config.NODE_ENV === "test" ? 10_000 : 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: { code: "RATE_LIMITED", message: "Too many downloads. Try again in an hour." } },
+});
+
+/** Download everything HomeLedger holds about my account, as a JSON file. */
+authRouter.get("/me/export", exportLimiter, requireAuth, async (req, res) => {
+  const me = authUser(req);
+  const data = await privacy.exportMyData(me.sub);
+  req.log.info("Data export downloaded");
+  res.setHeader("Content-Disposition", `attachment; filename="homeledger-${me.app}-data-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.setHeader("Cache-Control", "no-store");
+  res.json(data);
+});
+
+/** Can the account be closed now? Lists open leases, invoices, disputes... that must be settled first. */
+authRouter.get("/me/close", requireAuth, async (req, res) => {
+  const me = authUser(req);
+  res.json(await privacy.closureCheck(me.sub, me.role));
+});
+
+/** Withdraw consent and close the account: erases personal data, keeps records the other party or the law needs. */
+authRouter.post("/me/close", limiter, requireAuth, async (req, res) => {
+  const app = appOf(req);
+  const me = authUser(req);
+  if (me.app !== app) throw badRequest(`Missing or invalid ${APP_HEADER} header`);
+  const input = parse(closeAccountSchema, req.body);
+  await privacy.closeAccount(me.sub, input.password, { app, ip: req.ip });
+  req.log.info("Account closed by the user");
+  res.clearCookie(cookieName(app), { path: "/" });
+  res.status(204).end();
 });
 
 // ---------- Profile (Settings → Profile) ----------
@@ -164,9 +220,9 @@ export const FORGOT_PASSWORD_MESSAGE = "If an account uses this email, we've sen
  * shows whether the email has an account. The emailed link opens the app for the account's role.
  */
 authRouter.post("/password/forgot", forgotLimiter, async (req, res) => {
-  appOf(req);
+  const app = appOf(req);
   const { email } = parse(forgotPasswordSchema, req.body);
-  const job = password.requestPasswordReset(email, req.ip).catch((err) => logger.error({ err }, "Password reset request failed"));
+  const job = password.requestPasswordReset(email, app, req.ip).catch((err) => logger.error({ err }, "Password reset request failed"));
   // Tests wait for the work so they can check what was queued.
   if (config.NODE_ENV === "test") await job;
   res.status(202).json({ message: FORGOT_PASSWORD_MESSAGE });

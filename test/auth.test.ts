@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, resetDb, signup } from "./helpers";
+import { api, resetDb, signup, CONSENTS } from "./helpers";
 
 const OWNER = { "x-homeledger-app": "owner" };
 const TENANT = { "x-homeledger-app": "tenant" };
@@ -11,7 +11,7 @@ describe("auth", () => {
     const res = await api()
       .post("/auth/register")
       .set(OWNER)
-      .send({ name: "Asha", email: "Asha@Example.com", password: "password123", role: "OWNER" });
+      .send({ name: "Asha", email: "Asha@Example.com", password: "password123", role: "OWNER", ...CONSENTS });
     expect(res.status).toBe(201);
     expect(res.body.user).toMatchObject({ email: "asha@example.com", role: "OWNER" });
     expect(res.body.user.passwordHash).toBeUndefined();
@@ -27,15 +27,15 @@ describe("auth", () => {
   });
 
   it("rejects registering an owner from the tenant app and admin from anywhere", async () => {
-    const a = await api().post("/auth/register").set(TENANT).send({ name: "X Y", email: "x@y.com", password: "password123", role: "OWNER" });
+    const a = await api().post("/auth/register").set(TENANT).send({ name: "X Y", email: "x@y.com", password: "password123", role: "OWNER", ...CONSENTS });
     expect(a.status).toBe(403);
-    const b = await api().post("/auth/register").set(OWNER).send({ name: "X Y", email: "x@y.com", password: "password123", role: "ADMIN" });
+    const b = await api().post("/auth/register").set(OWNER).send({ name: "X Y", email: "x@y.com", password: "password123", role: "ADMIN", ...CONSENTS });
     expect(b.status).toBe(400);
   });
 
   it("rejects duplicate email", async () => {
     await signup("TENANT", { email: "dup@example.com" });
-    const res = await api().post("/auth/register").set(TENANT).send({ name: "Dup", email: "dup@example.com", password: "password123", role: "TENANT" });
+    const res = await api().post("/auth/register").set(TENANT).send({ name: "Dup", email: "dup@example.com", password: "password123", role: "TENANT", ...CONSENTS });
     expect(res.status).toBe(409);
   });
 
@@ -43,10 +43,13 @@ describe("auth", () => {
     await signup("TENANT", { email: "t@example.com" });
     const wrong = await api().post("/auth/login").set(OWNER).send({ email: "t@example.com", password: "password123" });
     expect(wrong.status).toBe(403);
-    expect(wrong.body.error.message).toBe("This is a tenant account. Sign in from the tenant app.");
+    expect(wrong.body.error.message).toBe("This email has a tenant account, not an owner account. Create an owner account here, or sign in from the tenant app.");
     await signup("OWNER", { email: "o@example.com" });
     const wrongOwner = await api().post("/auth/login").set(TENANT).send({ email: "o@example.com", password: "password123" });
-    expect(wrongOwner.body.error.message).toBe("This is an owner account. Sign in from the owner app.");
+    expect(wrongOwner.body.error.message).toBe("This email has an owner account, not a tenant account. Create a tenant account here, or sign in from the owner app.");
+    // Wrong password for the other account: same answer as any wrong login, nothing about the other role.
+    const guess = await api().post("/auth/login").set(TENANT).send({ email: "o@example.com", password: "nope-nope" });
+    expect(guess.status).toBe(401);
     const ok = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "password123" });
     expect(ok.status).toBe(200);
     const bad = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "nope-nope" });
