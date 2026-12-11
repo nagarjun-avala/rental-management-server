@@ -1,4 +1,8 @@
-/* Dev seed: demo users and a few listings. Safe to re-run (upserts users, skips if properties exist). */
+/*
+ * Dev seed: demo users and a few listings. Safe to re-run (upserts users, skips if properties exist).
+ * Local development only. Production uses its own minimal seed, which is not in git.
+ */
+import "./seed-env"; // keep first: turns email off before config loads
 import bcrypt from "bcryptjs";
 import { refreshHomeRatings } from "../modules/reviews/routes";
 import { PaymentMethod, PrismaClient, type Role } from "../generated/prisma/client";
@@ -9,6 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { addDays, istToday, monthStart, utcDay } from "../lib/dates";
 import { prisma as appPrisma } from "../lib/prisma";
+import { setCacheStore } from "../lib/cache";
 import { runScoreRefreshAll } from "../modules/scores/jobs";
 import { generateAgreement } from "../modules/documents/service";
 import { rebuildProfile } from "../modules/kyc/service";
@@ -27,6 +32,7 @@ const prisma = new PrismaClient({
 });
 
 const PASSWORD = "password123";
+const SEED_STARTED = new Date();
 
 async function user(email: string, name: string, role: Role) {
   return prisma.user.upsert({
@@ -68,6 +74,8 @@ async function main() {
     await seedPhase3();
     await seedPhase4();
     await seedPhase5();
+    await seedSameEmailBothRoles();
+    await finish();
     console.log("Seed data already present.");
     return;
   }
@@ -218,8 +226,12 @@ async function main() {
   await seedPhase3();
   await seedPhase4();
   await seedPhase5();
+  await seedSameEmailBothRoles();
+  await finish();
   console.log(
-    `Seeded. Logins (password "${PASSWORD}"): owner@homeledger.dev (owner app), tenant@homeledger.dev (tenant app), admin@homeledger.dev / trust@ / support@ / finance@ (admin app: super admin, trust and safety, support, finance)`,
+    `Seeded. Logins (password "${PASSWORD}"): owner@homeledger.dev (owner app), tenant@homeledger.dev (tenant app), ` +
+      `kavya@homeledger.dev (both apps: one email, a tenant account and an owner account), ` +
+      `admin@homeledger.dev / trust@ / support@ / finance@ (admin app: super admin, trust and safety, support, finance; two-factor off)`,
   );
 }
 
@@ -422,8 +434,122 @@ async function seedPhase2() {
   );
 }
 
-// The billing helpers use the app's own client (lib/prisma); close both or Node keeps running.
-main().finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect()]));
+/**
+ * Same email, both roles: Kavya Reddy has a tenant account and an owner account with kavya@homeledger.dev (separate
+ * accounts, same password here for convenience). Her owner account lists a 2BHK in Kondapur, with Manoj's enquiry
+ * on it; her tenant account has an enquiry on Ravi's Whitefield home, offering a guarantor (no HomeTrust history yet).
+ * The two accounts never deal with each other (lib/same-person.ts). Also gives the demo owners a UPI ID for direct
+ * rent payments and turns off one optional email category for Priya. Safe to run again.
+ */
+async function seedSameEmailBothRoles() {
+  const kavyaOwner = await user("kavya@homeledger.dev", "Kavya Reddy", "OWNER");
+  const kavyaTenant = await user("kavya@homeledger.dev", "Kavya Reddy", "TENANT");
+  for (const [email, upi] of [
+    ["owner@homeledger.dev", "ravi.sharma@okhdfcbank"],
+    ["kavya@homeledger.dev", "kavya.reddy@oksbi"],
+  ] as const)
+    await prisma.user.updateMany({ where: { email, role: "OWNER", rentUpiId: null }, data: { rentUpiId: upi } });
+  // Starting scores for the new accounts, so the enquiries below record the score they applied with.
+  if (kavyaOwner.trustScore == null || kavyaTenant.trustScore == null) await runScoreRefreshAll();
+
+  let kondapur = await prisma.listing.findFirst({ where: { property: { ownerId: kavyaOwner.id } } });
+  if (!kondapur) {
+    const p = await prisma.property.create({
+      data: {
+        ownerId: kavyaOwner.id,
+        title: "2BHK in Kondapur, near Botanical Garden",
+        type: "APARTMENT",
+        addressLine1: "Demo address",
+        locality: "Kondapur",
+        city: "Hyderabad",
+        state: "Telangana",
+        pincode: "500084",
+        bedrooms: 2,
+        bathrooms: 2,
+        areaSqft: 1250,
+        furnishing: "SEMI_FURNISHED",
+        amenities: ["Lift", "Power backup", "Covered parking", "Gym"],
+      },
+    });
+    kondapur = await prisma.listing.create({
+      data: {
+        propertyId: p.id,
+        kind: "RENT",
+        status: "ACTIVE",
+        title: p.title,
+        description: "East-facing flat on the 6th floor of a gated society, 10 minutes from HITEC City.",
+        availableFrom: addDays(istToday(), 20),
+        houseRules: ["No smoking indoors"],
+        rentPaise: 32_000_00,
+        depositPaise: 96_000_00,
+        maintenancePaise: 3_000_00,
+        minLeaseMonths: 11,
+        preferredTenants: "ANY",
+        petsAllowed: true,
+        pricePaise: BigInt(32_000_00),
+        publishedAt: new Date(),
+      },
+    });
+  }
+  const manoj = await prisma.user.findUnique({ where: { email_role: { email: "manoj@homeledger.dev", role: "TENANT" } } });
+  if (manoj)
+    await prisma.enquiry.upsert({
+      where: { listingId_fromUserId: { listingId: kondapur.id, fromUserId: manoj.id } },
+      update: {},
+      create: {
+        listingId: kondapur.id,
+        fromUserId: manoj.id,
+        message: "Moving to Hyderabad for work next month. Could I see the flat this weekend?",
+        moveInDate: addDays(istToday(), 25),
+        scoreAtApply: manoj.trustScore,
+      },
+    });
+  const whitefield = await prisma.listing.findFirst({ where: { title: "3BHK family home, Whitefield", status: "ACTIVE" } });
+  if (whitefield)
+    await prisma.enquiry.upsert({
+      where: { listingId_fromUserId: { listingId: whitefield.id, fromUserId: kavyaTenant.id } },
+      update: {},
+      create: {
+        listingId: whitefield.id,
+        fromUserId: kavyaTenant.id,
+        scoreAtApply: (await prisma.user.findUniqueOrThrow({ where: { id: kavyaTenant.id } })).trustScore,
+        message: "Looking for a family home near my office in Whitefield from next month.",
+        moveInDate: addDays(istToday(), 30),
+        offerKind: whitefield.minScore != null ? "GUARANTOR" : null,
+        offerNote: whitefield.minScore != null ? "No rental history on HomeLedger yet. My father can stand guarantor." : null,
+      },
+    });
+  // Settings → Notifications: Priya keeps rating and HomeTrust emails off (in-app notifications still arrive).
+  const priya = await prisma.user.findUnique({ where: { email_role: { email: "tenant@homeledger.dev", role: "TENANT" } } });
+  if (priya)
+    await prisma.notificationPreference.upsert({
+      where: { userId_category: { userId: priya.id, category: "REVIEWS" } },
+      update: {},
+      create: { userId: priya.id, category: "REVIEWS", email: false },
+    });
+}
+
+/**
+ * Seeded history must not go out as email. seed-env.ts turns sending off for this process; a running API or worker
+ * would still pick up queued rows, so mark this run's queued ones skipped. (A running API's cached listing pages
+ * expire on their own within a minute; see README "Caching".)
+ */
+async function finish() {
+  const skipped = await prisma.emailDelivery.updateMany({
+    where: { status: "QUEUED", createdAt: { gte: SEED_STARTED } },
+    data: { status: "SKIPPED", error: "Demo seed data: not sent" },
+  });
+  if (skipped.count) console.log(`Skipped ${skipped.count} queued emails for seeded history.`);
+}
+
+// The billing helpers use the app's own client (lib/prisma); close both, and the read cache's Redis connection
+// (REDIS_URL in .env), or Node keeps running after the seed is done.
+main()
+  .catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect(), setCacheStore(null)]));
 /**
  * Phase 3 demo: the owner's vendors, tickets in every board column (one past its response time),
  * and on local storage a repair bill from Asha waiting for review. Runs once (skips if any ticket exists).
