@@ -10,7 +10,9 @@ import type { EmailMessage } from "./mailer";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-export const appUrlFor = (role: string) => (role === "OWNER" ? config.OWNER_APP_URL : config.TENANT_APP_URL).replace(/\/$/, "");
+/** The app a role signs in to. "ADMIN" is the admin console (admins only get account emails). */
+export const appUrlFor = (role: string) =>
+  (role === "OWNER" ? config.OWNER_APP_URL : role === "ADMIN" ? config.ADMIN_APP_URL : config.TENANT_APP_URL).replace(/\/$/, "");
 
 // ---------- Unsubscribe links ----------
 const key = () => crypto.createHash("sha256").update(`email-unsubscribe:${config.JWT_ACCESS_SECRET}`).digest();
@@ -44,17 +46,24 @@ export interface EmailContent {
   title: string;
   body: string;
   link: string | null;
+  /** Full URL for the button, instead of `link` inside the user's app (password reset and email change links). */
+  url?: string;
+  /** Button text. Default "Open in HomeLedger". */
+  button?: string;
 }
 
 export function renderEmail(n: EmailContent): EmailMessage {
   const app = appUrlFor(n.role);
-  const url = n.link ? `${app}${n.link.startsWith("/") ? "" : "/"}${n.link}` : `${app}/dashboard`;
-  const settings = `${app}/settings/notifications`;
+  const url = n.url ?? (n.link ? `${app}${n.link.startsWith("/") ? "" : "/"}${n.link}` : `${app}/dashboard`);
+  const button = n.button ?? "Open in HomeLedger";
+  const settings = n.role === "ADMIN" ? `${app}/account` : `${app}/settings/notifications`;
   const info = NOTIFICATION_CATEGORY_INFO[n.category];
   const unsub = info.essential ? null : unsubscribeUrl(n.userId, n.category);
   const first = n.name.trim().split(/\s+/)[0] || "there";
 
-  const why = info.essential
+  const why = n.role === "ADMIN"
+    ? "You're getting this because it's about your HomeLedger admin account."
+    : info.essential
     ? `You're getting this because it's about your money, lease or account on HomeLedger.`
     : `You're getting this because emails for ${info.label.toLowerCase()} are on.`;
 
@@ -64,11 +73,11 @@ export function renderEmail(n: EmailContent): EmailMessage {
     n.title,
     ...(n.body ? ["", n.body] : []),
     "",
-    `Open in HomeLedger: ${url}`,
+    `${button}: ${url}`,
     "",
     "--",
     why,
-    `Email settings: ${settings}`,
+    `${n.role === "ADMIN" ? "Account" : "Email settings"}: ${settings}`,
     ...(unsub ? [`Stop these emails: ${unsub}`] : []),
   ].join("\n");
 
@@ -82,11 +91,11 @@ export function renderEmail(n: EmailContent): EmailMessage {
 <p style="margin:0 0 14px;font-size:15px;color:#475569">Hi ${esc(first)},</p>
 <h1 style="margin:0 0 10px;font-size:20px;line-height:1.35;color:#0f172a">${esc(n.title)}</h1>
 ${n.body ? `<p style="margin:0 0 22px;font-size:15px;line-height:1.55;color:#334155;white-space:pre-line">${esc(n.body)}</p>` : `<div style="height:12px"></div>`}
-<a href="${esc(url)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:11px 20px;border-radius:10px">Open in HomeLedger</a>
+<a href="${esc(url)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:11px 20px;border-radius:10px">${esc(button)}</a>
 </td></tr>
 <tr><td style="padding:16px 8px;font-size:12px;line-height:1.6;color:#64748b;text-align:center">
 ${esc(why)}<br>
-<a href="${esc(settings)}" style="color:#64748b">Email settings</a>${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop these emails</a>` : ""}
+<a href="${esc(settings)}" style="color:#64748b">${n.role === "ADMIN" ? "Account" : "Email settings"}</a>${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop these emails</a>` : ""}
 </td></tr>
 </table></td></tr></table></body></html>`;
 

@@ -236,3 +236,30 @@ ALTER TABLE "kyc_documents" DROP CONSTRAINT IF EXISTS "kyc_documents_last4";
 ALTER TABLE "kyc_documents" ADD CONSTRAINT "kyc_documents_last4" CHECK ("last4" IS NULL OR length("last4") = 4);
 ALTER TABLE "kyc_profiles" DROP CONSTRAINT IF EXISTS "kyc_profiles_pan_format";
 ALTER TABLE "kyc_profiles" ADD CONSTRAINT "kyc_profiles_pan_format" CHECK ("pan" IS NULL OR "pan" ~ '^[A-Z]{5}[0-9]{4}[A-Z]$');
+
+-- ===========================================================================
+-- Account: password reset emails
+-- ===========================================================================
+
+-- An email has exactly one source: an in-app notification, a password reset link, an email change,
+-- or an admin security notice (an audit log entry: 2FA changes, temporary passwords).
+ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_source";
+ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_source"
+  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId", "auditLogId") = 1);
+-- ... and exactly one recipient account: an owner/tenant or an admin.
+ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_recipient";
+ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_recipient"
+  CHECK (num_nonnulls("userId", "adminId") = 1);
+
+-- ===========================================================================
+-- Account: email changes (Settings → Profile)
+-- ===========================================================================
+
+-- A request belongs to exactly one account: an owner/tenant or an admin.
+ALTER TABLE "email_change_requests" DROP CONSTRAINT IF EXISTS "email_change_requests_one_account";
+ALTER TABLE "email_change_requests" ADD CONSTRAINT "email_change_requests_one_account"
+  CHECK (num_nonnulls("userId", "adminId") = 1);
+-- Only admin-side audit rows can have no admin: self-service changes by owners and tenants.
+ALTER TABLE "admin_audit_log" DROP CONSTRAINT IF EXISTS "admin_audit_log_actor";
+ALTER TABLE "admin_audit_log" ADD CONSTRAINT "admin_audit_log_actor"
+  CHECK ("adminId" IS NOT NULL OR "action" IN ('user.email.change'));

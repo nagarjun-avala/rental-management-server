@@ -1,6 +1,8 @@
 /**
  * Email outbox. notify() (lib/notify.ts) writes an EmailDelivery row next to each notification that should be
- * emailed, in the same transaction. This module sends QUEUED rows:
+ * emailed, in the same transaction. Password reset links (modules/auth/password.ts) and email change emails
+ * (modules/auth/email-change.ts, also for admins) and admin security notices (modules/admin/two-factor.ts, from an
+ * audit log entry) queue a row with no notification. This module sends QUEUED rows:
  *   - right after notify() (a short timer in the same process), and
  *   - every EMAIL_SWEEP_SECONDS in the API process, and every minute in the worker, for retries and for rows a
  *     crash left behind.
@@ -11,7 +13,10 @@
 import { NOTIFICATION_CATEGORY_INFO, notificationCategory } from "../contracts";
 import { config } from "../config";
 import type { Prisma } from "../generated/prisma/client";
-import { renderEmail } from "./email-template";
+import { renderEmail, type EmailContent } from "./email-template";
+import { resetEmailContent } from "../modules/auth/password";
+import { emailChangeContent } from "../modules/auth/email-change";
+import { securityNoticeContent } from "../modules/admin/two-factor";
 import { logger } from "./logger";
 import { emailEnabled, mailTransport, PermanentEmailError } from "./mailer";
 import { prisma } from "./prisma";
@@ -59,7 +64,14 @@ const backoffMs = (attempt: number) => Math.min(60, 2 ** Math.max(0, attempt - 1
 async function deliver(id: string) {
   const d = await prisma.emailDelivery.findUnique({
     where: { id },
-    include: { notification: true, user: { select: { id: true, email: true, name: true, role: true, isActive: true } } },
+    include: {
+      notification: true,
+      passwordReset: true,
+      emailChange: true,
+      auditLog: { include: { admin: { select: { name: true } } } },
+      user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
+      admin: { select: { id: true, email: true, name: true, isActive: true } },
+    },
   });
   if (!d || d.status !== "SENDING") return "gone" as const;
   const category = notificationCategory(d.type);
@@ -67,24 +79,48 @@ async function deliver(id: string) {
     await prisma.emailDelivery.update({ where: { id }, data: { status: "SKIPPED", error: why } });
     return "skipped" as const;
   };
-  if (!d.user.isActive && !reachesDisabled(d.type)) return skip("Account disabled");
-  if (!NOTIFICATION_CATEGORY_INFO[category].essential && (await optedOut(prisma, [d.userId], [category])).size) return skip("Turned off by the user");
+  // Owners and tenants, or an admin (account emails only). role "ADMIN" points links at the admin console.
+  const account = d.user ?? (d.admin ? { ...d.admin, role: "ADMIN" } : null);
+  if (!account) return skip("No recipient");
+  if (!account.isActive && !reachesDisabled(d.type)) return skip("Account disabled");
+  if (d.userId && !NOTIFICATION_CATEGORY_INFO[category].essential && (await optedOut(prisma, [d.userId], [category])).size) return skip("Turned off by the user");
   const transport = mailTransport();
   if (!transport) {
     // Email was switched off after this was queued: leave it queued for when a provider is set again.
     await prisma.emailDelivery.update({ where: { id }, data: { status: "QUEUED", attempts: { decrement: 1 } } });
     return "paused" as const;
   }
-  const msg = renderEmail({
-    to: d.user.email,
-    name: d.user.name,
-    role: d.user.role,
-    userId: d.userId,
-    category,
-    title: d.notification.title,
-    body: d.notification.body,
-    link: d.notification.link,
-  });
+  let content: EmailContent;
+  if (d.passwordReset && d.user) {
+    // Don't send a link that can no longer be used (expired, used, or replaced by a newer one).
+    if (!d.user.isActive || d.passwordReset.consumedAt || d.passwordReset.expiresAt <= new Date()) return skip("Reset link expired or replaced");
+    content = resetEmailContent(d.user, d.passwordReset.id);
+  } else if (d.emailChange) {
+    // Confirmation links that expired, were used or were replaced aren't sent.
+    if (!account.isActive) return skip("Account disabled");
+    const c = emailChangeContent(account, d.emailChange, d.type, d.toEmail ?? account.email);
+    if (!c) return skip("Confirmation link expired or replaced");
+    content = c;
+  } else if (d.auditLog && d.admin) {
+    // Admin security notices (2FA changes, temporary passwords): built from the audit entry.
+    const c = securityNoticeContent(d.admin, d.auditLog);
+    if (!c) return skip("Nothing to send");
+    content = c;
+  } else if (d.notification) {
+    content = {
+      to: d.toEmail ?? account.email,
+      name: account.name,
+      role: account.role,
+      userId: account.id,
+      category,
+      title: d.notification.title,
+      body: d.notification.body,
+      link: d.notification.link,
+    };
+  } else {
+    return skip("Nothing to send");
+  }
+  const msg = renderEmail(content);
   try {
     const r = await transport.send(msg);
     await prisma.emailDelivery.update({ where: { id }, data: { status: "SENT", sentAt: new Date(), providerId: r.id, error: null } });

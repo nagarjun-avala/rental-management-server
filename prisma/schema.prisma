@@ -84,42 +84,46 @@ enum PhotoStatus {
 }
 
 model User {
-  id             String    @id @default(cuid())
-  email          String    @unique
-  phone          String?
-  name           String
-  passwordHash   String
-  role           Role
-  isActive       Boolean   @default(true)
+  id                String    @id @default(cuid())
+  email             String    @unique
+  phone             String?
+  name              String
+  passwordHash      String
+  role              Role
+  isActive          Boolean   @default(true)
   /// Set when an admin disables the account (see admin_audit_log for who and why).
-  disabledAt     DateTime?
-  disabledReason String?
-  lastLoginAt    DateTime?
+  disabledAt        DateTime?
+  disabledReason    String?
+  lastLoginAt       DateTime?
+  /// Last password change (reset link or Settings → Security).
+  passwordChangedAt DateTime?
   /// Owners: UPI ID (VPA) tenants pay rent to directly. Tenants then report the UTR and the owner confirms.
-  rentUpiId      String?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  rentUpiId         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   refreshTokens   RefreshToken[]
+  passwordResets  PasswordResetToken[]
+  emailChanges    EmailChangeRequest[]
   properties      Property[]
   enquiries       Enquiry[]
   savedSearches   SavedSearch[]
-  leasesAsOwner   Lease[]         @relation("LeaseOwner")
-  leasesAsTenant  Lease[]         @relation("LeaseTenant")
-  listingReports  ListingReport[] @relation("ReportReporter")
-  payments        Payment[]       @relation("PaymentPayer")
+  leasesAsOwner   Lease[]                  @relation("LeaseOwner")
+  leasesAsTenant  Lease[]                  @relation("LeaseTenant")
+  listingReports  ListingReport[]          @relation("ReportReporter")
+  payments        Payment[]                @relation("PaymentPayer")
   payoutAccount   PayoutAccount?
-  ticketsRaised   Ticket[]        @relation("TicketRaisedBy")
+  ticketsRaised   Ticket[]                 @relation("TicketRaisedBy")
   vendors         Vendor[]
-  expenses        RepairExpense[] @relation("ExpenseTenant")
+  expenses        RepairExpense[]          @relation("ExpenseTenant")
   notifications   Notification[]
   notifPrefs      NotificationPreference[]
   emailDeliveries EmailDelivery[]
   scoreEvents     ScoreEvent[]
   scoreSnapshots  ScoreSnapshot[]
   scoreAppeals    ScoreAppeal[]
-  reviewsGiven    Review[]        @relation("ReviewRater")
-  reviewsReceived Review[]        @relation("ReviewRatee")
+  reviewsGiven    Review[]                 @relation("ReviewRater")
+  reviewsReceived Review[]                 @relation("ReviewRatee")
   kycDocuments    KycDocument[]
   kycProfile      KycProfile?
   references      Reference[]
@@ -134,6 +138,56 @@ model User {
 }
 
 /// Opaque refresh tokens, stored hashed. Rotated on every use; reusing a rotated token revokes its whole family.
+/// One-time password reset links (modules/auth/password.ts). The link's token is never stored: it is an HMAC of
+/// the row id with a server secret, and only its SHA-256 is kept. Valid 30 minutes, used once; a newer request or a
+/// password change voids older links.
+model PasswordResetToken {
+  id         String         @id
+  userId     String
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String         @unique
+  /// Which frontend the link opens and is accepted from ("tenant" | "owner"), from the user's role.
+  app        String
+  expiresAt  DateTime
+  /// Set when the link is used, or voided by a newer link or a password change.
+  consumedAt DateTime?
+  requestIp  String?
+  createdAt  DateTime       @default(now())
+  email      EmailDelivery?
+
+  @@index([userId, createdAt])
+  @@map("password_reset_tokens")
+}
+
+/// Email change from Settings → Profile (owners, tenants and admins). The new address only replaces the old one
+/// when its owner opens the confirmation link emailed to it. Like reset links, the link's token is never stored:
+/// it is an HMAC of the row id (modules/auth/email-change.ts), and only its SHA-256 is kept for lookup.
+model EmailChangeRequest {
+  id          String          @id
+  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql).
+  userId      String?
+  user        User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminId     String?
+  admin       Admin?          @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  oldEmail    String
+  newEmail    String
+  tokenHash   String          @unique
+  /// Which frontend the link opens and is accepted from ("tenant" | "owner" | "admin").
+  app         String
+  expiresAt   DateTime
+  /// Set when the link is used, or voided by a newer request, a cancel, or another email change.
+  consumedAt  DateTime?
+  /// Set when the link was used and the new email applied.
+  confirmedAt DateTime?
+  requestIp   String?
+  createdAt   DateTime        @default(now())
+  emails      EmailDelivery[]
+
+  @@index([userId, createdAt])
+  @@index([adminId, createdAt])
+  @@map("email_change_requests")
+}
+
 model RefreshToken {
   id         String    @id @default(cuid())
   userId     String
@@ -287,43 +341,43 @@ model SavedSearch {
 
 /// The anchor for Phase 2+ : rent_invoices, payments, ledger_entries, tickets, expenses and reviews all hang off a lease.
 model Lease {
-  id                 String      @id @default(cuid())
-  status             LeaseStatus @default(DRAFT)
+  id                 String         @id @default(cuid())
+  status             LeaseStatus    @default(DRAFT)
   listingId          String
-  listing            Listing     @relation(fields: [listingId], references: [id])
+  listing            Listing        @relation(fields: [listingId], references: [id])
   propertyId         String
-  property           Property    @relation(fields: [propertyId], references: [id])
+  property           Property       @relation(fields: [propertyId], references: [id])
   ownerId            String
-  owner              User        @relation("LeaseOwner", fields: [ownerId], references: [id])
+  owner              User           @relation("LeaseOwner", fields: [ownerId], references: [id])
   tenantId           String
-  tenant             User        @relation("LeaseTenant", fields: [tenantId], references: [id])
-  enquiryId          String?     @unique
-  enquiry            Enquiry?    @relation(fields: [enquiryId], references: [id])
-  startDate          DateTime    @db.Date
-  endDate            DateTime    @db.Date
+  tenant             User           @relation("LeaseTenant", fields: [tenantId], references: [id])
+  enquiryId          String?        @unique
+  enquiry            Enquiry?       @relation(fields: [enquiryId], references: [id])
+  startDate          DateTime       @db.Date
+  endDate            DateTime       @db.Date
   rentPaise          Int
   depositPaise       Int
-  maintenancePaise   Int         @default(0)
-  rentDueDay         Int         @default(5)
-  noticePeriodDays   Int         @default(30)
-  lockInMonths       Int         @default(0)
-  escalationBps      Int         @default(500)
-  lateFeeGraceDays   Int         @default(3)
-  lateFeePerDayPaise Int         @default(0)
+  maintenancePaise   Int            @default(0)
+  rentDueDay         Int            @default(5)
+  noticePeriodDays   Int            @default(30)
+  lockInMonths       Int            @default(0)
+  escalationBps      Int            @default(500)
+  lateFeeGraceDays   Int            @default(3)
+  lateFeePerDayPaise Int            @default(0)
   /// Owner's cap on the late fee per invoice: none, a share of that invoice's rent, or a fixed amount.
   lateFeeCapType     LateFeeCapType @default(NONE)
   /// PERCENT_OF_RENT: basis points of the invoice's rent, e.g. 1000 = 10%.
-  lateFeeCapBps      Int         @default(0)
+  lateFeeCapBps      Int            @default(0)
   /// FIXED: most late fee one invoice can carry, in paise.
-  lateFeeCapPaise    Int         @default(0)
+  lateFeeCapPaise    Int            @default(0)
   /// Not used for the cap any more (2026-12-08): the cap is the platform setting or the property's override.
-  repairCreditCapBps Int         @default(3000)
+  repairCreditCapBps Int            @default(3000)
   /// Phase 3: response promise shown to the tenant, hours to acknowledge an urgent / a normal ticket.
-  ackHoursUrgent     Int         @default(4)
-  ackHoursNormal     Int         @default(48)
+  ackHoursUrgent     Int            @default(4)
+  ackHoursNormal     Int            @default(48)
   /// Phase 3: days after move-out the owner has to refund the deposit.
-  depositRefundDays  Int         @default(30)
-  terms              String      @default("")
+  depositRefundDays  Int            @default(30)
+  terms              String         @default("")
   /// Phase 2+: generated agreement PDF in object storage.
   agreementKey       String?
   sentAt             DateTime?
@@ -331,10 +385,10 @@ model Lease {
   noticeGivenAt      DateTime?
   noticeGivenById    String?
   noticeReason       String?
-  moveOutDate        DateTime?   @db.Date
+  moveOutDate        DateTime?      @db.Date
   endedAt            DateTime?
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   invoices           RentInvoice[]
   payments           Payment[]
@@ -390,9 +444,10 @@ model ListingReport {
 
 /// Append-only record of every admin action. Never updated or deleted by the app.
 model AdminAuditLog {
-  id          String   @id @default(cuid())
-  adminId     String
-  admin       Admin    @relation(fields: [adminId], references: [id])
+  id          String          @id @default(cuid())
+  /// The admin who acted. Null for self-service account changes an owner or tenant made (e.g. user.email.change).
+  adminId     String?
+  admin       Admin?          @relation(fields: [adminId], references: [id])
   action      String
   targetType  String
   targetId    String
@@ -400,7 +455,9 @@ model AdminAuditLog {
   reason      String?
   note        String?
   ip          String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime        @default(now())
+  /// Security notices emailed to the admin an entry is about (2FA changes, temporary passwords).
+  emails      EmailDelivery[]
 
   @@index([createdAt])
   @@index([targetType, targetId])
@@ -429,10 +486,44 @@ model Admin {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  sessions AdminSession[]
-  actions  AdminAuditLog[]
+  /// Set by a super admin's temporary password: the admin must choose a new password before doing anything else.
+  mustChangePassword         Boolean   @default(false)
+  /// A temporary password stops working after this time (null for a password the admin chose).
+  temporaryPasswordExpiresAt DateTime?
+
+  /// Two-factor sign-in (TOTP, authenticator app). Secrets are AES-256-GCM encrypted (lib/totp.ts), never stored in plain text.
+  /// Set when 2FA is on; null when off.
+  totpSecret           String?
+  totpEnabledAt        DateTime?
+  /// Secret shown during setup, waiting for the first code to confirm it.
+  totpPendingSecret    String?
+  totpPendingAt        DateTime?
+  /// Last 30-second step a code was accepted for, so a code can't be used twice.
+  totpLastStep         Int?
+  /// Wrong second-step codes in a row; at TWO_FACTOR_MAX_FAILURES sign-in is paused until twoFactorLockedUntil.
+  twoFactorFailures    Int       @default(0)
+  twoFactorLockedUntil DateTime?
+
+  sessions        AdminSession[]
+  actions         AdminAuditLog[]
+  emailChanges    EmailChangeRequest[]
+  emailDeliveries EmailDelivery[]
+  recoveryCodes   AdminRecoveryCode[]
 
   @@map("admins")
+}
+
+/// One-time recovery codes for admin two-factor sign-in. Only a SHA-256 of each code is stored.
+model AdminRecoveryCode {
+  id        String    @id @default(cuid())
+  adminId   String
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([adminId, codeHash])
+  @@map("admin_recovery_codes")
 }
 
 /// Admin refresh tokens, hashed, rotated on use; reuse of a rotated token revokes the family. Mirrors refresh_tokens.
@@ -548,52 +639,52 @@ enum PaymentStatus {
 }
 
 model Payment {
-  id               String          @id @default(cuid())
-  invoiceId        String
-  invoice          RentInvoice     @relation(fields: [invoiceId], references: [id])
-  leaseId          String
-  lease            Lease           @relation(fields: [leaseId], references: [id])
-  payerId          String
-  payer            User            @relation("PaymentPayer", fields: [payerId], references: [id])
-  channel          PaymentChannel
-  method           PaymentMethod?
-  status           PaymentStatus
-  amountPaise      Int
+  id                  String          @id @default(cuid())
+  invoiceId           String
+  invoice             RentInvoice     @relation(fields: [invoiceId], references: [id])
+  leaseId             String
+  lease               Lease           @relation(fields: [leaseId], references: [id])
+  payerId             String
+  payer               User            @relation("PaymentPayer", fields: [payerId], references: [id])
+  channel             PaymentChannel
+  method              PaymentMethod?
+  status              PaymentStatus
+  amountPaise         Int
   /// Gateway fee and tax on it, from the gateway (online only).
-  feePaise         Int             @default(0)
+  feePaise            Int             @default(0)
   /// Convenience fee the tenant paid on top of amountPaise (online only). amountPaise is what goes to the invoice
   /// and to the owner; the gateway charged amountPaise + convenienceFeePaise.
-  convenienceFeePaise Int          @default(0)
+  convenienceFeePaise Int             @default(0)
   /// Route transfer fee and tax on it, from transfer.processed (online only).
-  transferFeePaise Int             @default(0)
+  transferFeePaise    Int             @default(0)
   /// RAZORPAY or MOCK (online only).
-  gateway          String?
-  gatewayOrderId   String?         @unique
-  gatewayPaymentId String?         @unique
+  gateway             String?
+  gatewayOrderId      String?         @unique
+  gatewayPaymentId    String?         @unique
   /// UPI ref / UTR / cheque number for offline payments.
-  reference        String?
+  reference           String?
   /// Offline payments: proof the tenant uploaded (UPI receipt screenshot, bank slip...), private storage key.
-  proofKey         String?
-  proofContentType String?
+  proofKey            String?
+  proofContentType    String?
   /// SHA-256 of the proof file, so the same screenshot can't back two payments.
-  proofSha256      String?
+  proofSha256         String?
   /// Who entered an offline payment (the tenant or the owner).
-  recordedById     String?
-  paidAt           DateTime?
-  confirmedAt      DateTime?
-  failureReason    String?
-  rejectReason     String?
-  refundedAt       DateTime?
-  refundReason     String?
-  gatewayRefundId  String?         @unique
+  recordedById        String?
+  paidAt              DateTime?
+  confirmedAt         DateTime?
+  failureReason       String?
+  rejectReason        String?
+  refundedAt          DateTime?
+  refundReason        String?
+  gatewayRefundId     String?         @unique
   /// Razorpay Route: the transfer of this payment to the owner's linked account.
-  transferId       String?         @unique
+  transferId          String?         @unique
   /// Linked account the money was routed to (copied at checkout).
-  transferAccount  String?
-  transferStatus   TransferStatus?
-  settledAt        DateTime?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  transferAccount     String?
+  transferStatus      TransferStatus?
+  settledAt           DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
 
   ledgerTransactions LedgerTransaction[]
 
@@ -949,31 +1040,31 @@ enum DepositStatus {
 }
 
 model DepositSettlement {
-  id              String        @id @default(cuid())
-  leaseId         String        @unique
-  lease           Lease         @relation(fields: [leaseId], references: [id])
-  status          DepositStatus @default(PROPOSED)
+  id               String        @id @default(cuid())
+  leaseId          String        @unique
+  lease            Lease         @relation(fields: [leaseId], references: [id])
+  status           DepositStatus @default(PROPOSED)
   /// Deposit the tenant paid (paid amount of the deposit invoice).
-  depositPaise    Int
+  depositPaise     Int
   /// [{ category, label, amountPaise, note }]
-  deductions      Json
-  deductionsPaise Int
+  deductions       Json
+  deductionsPaise  Int
   /// Of the agreed deductions, the part that paid open rent invoices ("Unpaid rent"); the rest is OWNER_DEDUCTIONS.
-  rentSettledPaise Int          @default(0)
+  rentSettledPaise Int           @default(0)
   /// Unused repair credit returned with the deposit.
-  creditsPaise    Int
+  creditsPaise     Int
   /// deposit - deductions + credits. Recomputed when agreed.
-  refundPaise     Int
-  proposedAt      DateTime      @default(now())
-  agreedAt        DateTime?
-  agreedBy        String?
-  refundedAt      DateTime?
-  refundMethod    String?
-  refundReference String?
-  dueBy           DateTime      @db.Date
-  overdueAt       DateTime?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  refundPaise      Int
+  proposedAt       DateTime      @default(now())
+  agreedAt         DateTime?
+  agreedBy         String?
+  refundedAt       DateTime?
+  refundMethod     String?
+  refundReference  String?
+  dueBy            DateTime      @db.Date
+  overdueAt        DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 
   @@map("deposit_settlements")
 }
@@ -1051,15 +1142,15 @@ model DisputeEvent {
 
 /// In-app notifications (the bell). Emails go out through EmailDelivery.
 model Notification {
-  id        String    @id @default(cuid())
+  id        String         @id @default(cuid())
   userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   type      String
   title     String
-  body      String    @default("")
+  body      String         @default("")
   link      String?
   readAt    DateTime?
-  createdAt DateTime  @default(now())
+  createdAt DateTime       @default(now())
   email     EmailDelivery?
 
   @@index([userId, readAt, createdAt])
@@ -1091,23 +1182,40 @@ enum EmailStatus {
 /// Email outbox: one row per notification to email, written with the notification. The API and the worker send
 /// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
 model EmailDelivery {
-  id             String       @id @default(cuid())
-  notificationId String       @unique
-  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
-  userId         String
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  type           String
-  status         EmailStatus  @default(QUEUED)
-  attempts       Int          @default(0)
-  nextAttemptAt  DateTime     @default(now())
+  id              String              @id @default(cuid())
+  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId is set (CHECK in prisma/safeguards.sql).
+  notificationId  String?             @unique
+  notification    Notification?       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  /// Password reset emails have no in-app notification: the link is rebuilt from the row at send time.
+  passwordResetId String?             @unique
+  passwordReset   PasswordResetToken? @relation(fields: [passwordResetId], references: [id], onDelete: Cascade)
+  /// Email change: the confirmation link (to the new address) and the "your email was changed" notice (to the old one).
+  emailChangeId   String?
+  emailChange     EmailChangeRequest? @relation(fields: [emailChangeId], references: [id], onDelete: Cascade)
+  /// Admin security notices (2FA turned on/off or reset, recovery code used, temporary password set): the email is built from the audit entry.
+  auditLogId      String?
+  auditLog        AdminAuditLog?      @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
+  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql). Admins only get account emails.
+  userId          String?
+  user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminId         String?
+  admin           Admin?              @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  /// Send here instead of the account's current email (email change emails).
+  toEmail         String?
+  type            String
+  status          EmailStatus         @default(QUEUED)
+  attempts        Int                 @default(0)
+  nextAttemptAt   DateTime            @default(now())
   /// Message id from the email provider.
-  providerId     String?
-  error          String?
-  sentAt         DateTime?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  providerId      String?
+  error           String?
+  sentAt          DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@index([status, nextAttemptAt])
+  @@index([emailChangeId])
+  @@index([auditLogId])
   @@map("email_deliveries")
 }
 

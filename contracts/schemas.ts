@@ -28,11 +28,15 @@ const indianPhone = z
 const pincode = z.string().regex(/^[1-9]\d{5}$/, "Enter a 6-digit PIN code");
 
 // ---------- Auth ----------
+/** Password rule for owner and tenant accounts (sign-up, reset, change). Admins need 12+ (adminPasswordRule). */
+export const passwordRule = z.string().min(8, "At least 8 characters").max(128, "At most 128 characters");
+export const PASSWORD_MIN_LENGTH = 8;
+
 export const registerSchema = z.object({
   name: z.string().trim().min(2).max(80),
   email: z.string().trim().toLowerCase().email(),
   phone: indianPhone.optional(),
-  password: z.string().min(8, "At least 8 characters").max(128),
+  password: passwordRule,
   role: z.enum(SIGNUP_ROLES),
 });
 export type RegisterInput = z.infer<typeof registerSchema>;
@@ -42,6 +46,62 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
+
+/** POST /auth/password/forgot. Always answers 202 with the same body, whether or not the email has an account. */
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),
+});
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+/** POST /auth/password/reset, with the token from the emailed link (it arrives in the link's #fragment). */
+export const resetPasswordSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: passwordRule,
+});
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+/** POST /auth/password/change (signed in). Other sessions are signed out; this one stays. */
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  newPassword: passwordRule,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
+/** Minutes a password reset link stays valid. */
+export const PASSWORD_RESET_TTL_MINUTES = 30;
+
+// ---------- Profile (Settings → Profile) ----------
+const profileName = z.string().trim().min(2, "At least 2 characters").max(80, "At most 80 characters");
+const newEmail = z.string().trim().toLowerCase().email("Enter a valid email address").max(254);
+
+/** PATCH /auth/me. Send only what changes; phone null (or "") removes it. Email changes go through /auth/email/change. */
+export const updateProfileSchema = z
+  .object({
+    name: profileName.optional(),
+    phone: z
+      .union([indianPhone, z.literal(""), z.null()])
+      .optional()
+      .transform((v) => (v === "" ? null : v)),
+  })
+  .refine((v) => v.name !== undefined || v.phone !== undefined, "Change your name or phone number");
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+/**
+ * POST /auth/email/change and /admin/auth/email/change. Emails a confirmation link to the new address; the email
+ * only changes once that link is opened. Needs the current password.
+ */
+export const emailChangeSchema = z.object({
+  newEmail,
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+});
+export type EmailChangeInput = z.infer<typeof emailChangeSchema>;
+
+/** POST /auth/email/confirm and /admin/auth/email/confirm, with the token from the emailed link's #fragment. */
+export const confirmEmailChangeSchema = z.object({ token: z.string().min(20).max(200) });
+export type ConfirmEmailChangeInput = z.infer<typeof confirmEmailChangeSchema>;
+
+/** Minutes an email change confirmation link stays valid (same as a reset link). */
+export const EMAIL_CHANGE_TTL_MINUTES = PASSWORD_RESET_TTL_MINUTES;
 
 // ---------- Properties ----------
 export const propertyInputSchema = z.object({
@@ -160,6 +220,10 @@ export const listingSearchSchema = z.object({
   minHomeRating: z.coerce.number().min(1).max(5).optional(),
   /** With minHomeRating: also keep homes that have no reviews yet. */
   includeUnrated: boolParam.optional(),
+  /** Reviews: only homes whose owner's tenant rating is at least this (1-5). Owner ratings are public (D5.2). */
+  minOwnerRating: z.coerce.number().min(1).max(5).optional(),
+  /** With minOwnerRating: also keep homes whose owner has no reviews yet. */
+  includeUnratedOwners: boolParam.optional(),
   sort: z.enum(SEARCH_SORTS).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
@@ -298,11 +362,14 @@ export type AdminAuditQuery = z.infer<typeof adminAuditQuerySchema>;
 // ---------- Admin accounts ----------
 export const adminLoginSchema = loginSchema;
 
+export const adminPasswordRule = z.string().min(12, "At least 12 characters").max(128, "At most 128 characters");
+export const ADMIN_PASSWORD_MIN_LENGTH = 12;
+
 export const adminCreateSchema = z.object({
   name: z.string().trim().min(2).max(80),
   email: z.string().trim().toLowerCase().email(),
   role: z.enum(ADMIN_ROLES),
-  password: z.string().min(12, "At least 12 characters").max(128),
+  password: adminPasswordRule,
 });
 export type AdminCreateInput = z.infer<typeof adminCreateSchema>;
 
@@ -310,3 +377,46 @@ export const adminUpdateSchema = z
   .object({ role: z.enum(ADMIN_ROLES).optional(), isActive: z.boolean().optional(), note })
   .refine((v) => v.role !== undefined || v.isActive !== undefined, "Change the role or the status");
 export type AdminUpdateInput = z.infer<typeof adminUpdateSchema>;
+
+/** POST /admin/auth/password: an admin changes their own password. Their other sessions are signed out. */
+export const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  newPassword: adminPasswordRule,
+});
+export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;
+
+/** PATCH /admin/auth/me: an admin changes their own name. Email changes go through /admin/auth/email/change. */
+export const adminUpdateProfileSchema = z.object({ name: profileName });
+export type AdminUpdateProfileInput = z.infer<typeof adminUpdateProfileSchema>;
+
+// ---------- Admin two-factor sign-in and temporary passwords ----------
+/** How many one-time recovery codes an admin gets when turning on 2FA (or making new ones). */
+export const TWO_FACTOR_RECOVERY_CODE_COUNT = 10;
+/** A temporary password set by a super admin works for this long, and only to choose a new password. */
+export const TEMPORARY_PASSWORD_TTL_HOURS = 72;
+/** The second sign-in step must be finished within this many minutes of the password step. */
+export const TWO_FACTOR_CHALLENGE_TTL_MINUTES = 5;
+
+const totpCode = z.string().trim().regex(/^\d{3}\s?\d{3}$/, "Enter the 6-digit code from your authenticator app");
+const recoveryCode = z.string().trim().min(8, "Enter one of your recovery codes").max(20, "Enter one of your recovery codes");
+
+/** POST /admin/auth/login/2fa: the second step, with a code from the app or one recovery code. */
+export const adminLoginTwoFactorSchema = z
+  .object({ challengeToken: z.string().min(10).max(2000), code: totpCode.optional(), recoveryCode: recoveryCode.optional() })
+  .refine((v) => Boolean(v.code) !== Boolean(v.recoveryCode), "Enter a code from your authenticator app or a recovery code");
+export type AdminLoginTwoFactorInput = z.infer<typeof adminLoginTwoFactorSchema>;
+
+/** POST /admin/auth/2fa/enable and /admin/auth/2fa/recovery-codes: a current code from the app. */
+export const adminTwoFactorCodeSchema = z.object({ code: totpCode });
+export type AdminTwoFactorCodeInput = z.infer<typeof adminTwoFactorCodeSchema>;
+
+/** POST /admin/auth/2fa/disable: the password plus a code from the app (or a recovery code). */
+export const adminTwoFactorDisableSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  code: z.string().trim().min(6, "Enter a code from your authenticator app or a recovery code").max(20),
+});
+export type AdminTwoFactorDisableInput = z.infer<typeof adminTwoFactorDisableSchema>;
+
+/** POST /admin/team/:id/temporary-password and /admin/team/:id/2fa/reset (super admins). */
+export const adminTeamSecuritySchema = z.object({ note });
+export type AdminTeamSecurityInput = z.infer<typeof adminTeamSecuritySchema>;

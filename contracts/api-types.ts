@@ -25,6 +25,23 @@ export interface UserDTO {
   createdAt: string;
 }
 
+/** An email change waiting for its confirmation link to be opened (GET /auth/email/change, /admin/auth/email/change). */
+export interface PendingEmailChangeDTO {
+  newEmail: string;
+  expiresAt: string;
+}
+
+export interface EmailChangeStatusDTO {
+  pending: PendingEmailChangeDTO | null;
+  /** False when the server has no email provider: email changes can't be confirmed, so the form is off. */
+  emailEnabled: boolean;
+}
+
+/** POST /auth/email/confirm and /admin/auth/email/confirm. */
+export interface EmailChangedDTO {
+  email: string;
+}
+
 export interface AuthResponse {
   accessToken: string;
   user: UserDTO;
@@ -188,10 +205,52 @@ export interface AdminDTO {
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
+  /** Two-factor sign-in (authenticator app) is on. */
+  twoFactorEnabled: boolean;
+  /** Signed in with a temporary password from a super admin: must choose a new password before anything else. */
+  mustChangePassword: boolean;
 }
 
 export interface AdminAuthResponse {
   accessToken: string;
+  admin: AdminDTO;
+}
+
+/** POST /admin/auth/login when the admin has 2FA on: no session yet; send the code to /admin/auth/login/2fa. */
+export interface AdminTwoFactorChallenge {
+  twoFactorRequired: true;
+  challengeToken: string;
+  expiresAt: string;
+}
+
+export type AdminLoginResponse = AdminAuthResponse | AdminTwoFactorChallenge;
+
+export interface AdminTwoFactorStatusDTO {
+  enabled: boolean;
+  enabledAt: string | null;
+  /** Unused recovery codes left. */
+  recoveryCodesLeft: number;
+}
+
+/** POST /admin/auth/2fa/setup: scan the QR (or type the key), then confirm with a code. */
+export interface AdminTwoFactorSetupDTO {
+  /** Base32 key, for typing into the app by hand. */
+  secret: string;
+  otpauthUrl: string;
+  /** The otpauth link as an SVG QR code. */
+  qrSvg: string;
+}
+
+/** Shown once: after turning 2FA on, or after making new codes. */
+export interface AdminRecoveryCodesDTO {
+  codes: string[];
+  status: AdminTwoFactorStatusDTO;
+}
+
+/** POST /admin/team/:id/temporary-password: shown once to the super admin, who passes it on. */
+export interface AdminTemporaryPasswordDTO {
+  temporaryPassword: string;
+  expiresAt: string;
   admin: AdminDTO;
 }
 
@@ -205,7 +264,8 @@ export interface AuditEntryDTO {
   note: string | null;
   ip: string | null;
   createdAt: string;
-  admin: { id: string; name: string };
+  /** Null for self-service account changes an owner or tenant made themselves (user.email.change). */
+  admin: { id: string; name: string } | null;
 }
 
 export interface AdminStatsDTO {
