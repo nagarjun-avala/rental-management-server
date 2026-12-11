@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../lib/prisma";
-import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
+import { api, createProperty, createRentListing, makeAdmin, resetDb, signup, CONSENTS } from "./helpers";
 
 const ADMIN = { "x-homeledger-app": "admin" };
 
@@ -22,7 +22,7 @@ describe("admin auth (separate admins table)", () => {
   });
 
   it("the user sign-in routes don't accept the admin app header", async () => {
-    const r = await api().post("/auth/register").set(ADMIN).send({ name: "Sneaky", email: "s@x.com", password: "password123", role: "OWNER" });
+    const r = await api().post("/auth/register").set(ADMIN).send({ name: "Sneaky", email: "s@x.com", password: "password123", role: "OWNER", ...CONSENTS });
     expect(r.status).toBe(400);
   });
 

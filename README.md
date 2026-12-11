@@ -110,6 +110,14 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - Disabled accounts only get `account.*` emails.
 - With no provider set (`EMAIL_DRIVER` empty, no `SMTP_HOST` / `RESEND_API_KEY`), nothing is queued, so turning email on later doesn't send a backlog.
 
+## Consent log
+
+- Sign-up needs three separate ticked boxes, sent as `acceptTerms`, `acceptPrivacy` and `acceptHomeTrust` (each must be `true`). The account and one `consent_records` row per purpose are created together, with the text version (`contracts/legal.ts` `CONSENT_VERSIONS`), time, app, IP and browser.
+- `GET /auth/consents` returns the log and `missing`: purposes with no live consent to the current version (accounts made before the log or by a seed script, or after a text changed). The apps show a blocking "Before you continue" dialog until `POST /auth/consents { purposes }` is sent.
+- To ask everyone again after the Terms, Privacy notice or HomeTrust text changes, bump that purpose's version in `contracts/legal.ts` and sync the contracts. The texts are drafts pending lawyer review (`LEGAL_TEXTS_ARE_DRAFT`).
+- `consent_records` is append-only in the database (`consent_records_guard` in `prisma/safeguards.sql`): a consent can only be withdrawn once, and IP/browser blanked; rows can't be deleted.
+- Score sharing on an enquiry stores the version of the sharing text on `score_shares.consentVersion`; the box always starts unticked.
+
 ## Passwords
 
 - **Forgot / reset** (`modules/auth/password.ts`): `POST /auth/password/forgot {email}` always answers `202` with the same message, and does the work after responding, so it can't be used to find out which emails have accounts. For an active owner or tenant it saves a `password_reset_tokens` row and queues the email in the email outbox (no in-app notification). The link is `<OWNER_APP_URL or TENANT_APP_URL>/reset-password#token=...`, picked by the account's role; the token is in the `#fragment` so it never reaches the app host's logs. It is an HMAC of the row id with a key derived from `JWT_ACCESS_SECRET`, and only its SHA-256 is stored. Links last 30 minutes, work once, are only accepted from their own app, and a newer link voids older ones. Limits: 5 requests per IP per 15 minutes, and per account one link a minute and 5 an hour (extra requests are dropped silently).

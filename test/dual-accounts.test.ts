@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setMailTransport } from "../lib/mailer";
 import { prisma } from "../lib/prisma";
-import { api, createProperty, createRentListing, makeAdmin, resetDb, signup } from "./helpers";
+import { api, createProperty, createRentListing, makeAdmin, resetDb, signup, CONSENTS } from "./helpers";
 
 const OWNER = { "x-homeledger-app": "owner" };
 const TENANT = { "x-homeledger-app": "tenant" };
@@ -32,7 +32,7 @@ describe("same email as tenant and owner", () => {
     expect((await api().post("/auth/login").set(OWNER).send({ email: "ravi@example.com", password: "tenant-pass-1" })).status).toBe(401);
 
     // Still one account per role per email.
-    const dup = await api().post("/auth/register").set(OWNER).send({ name: "Ravi", email: "ravi@example.com", password: "password123", role: "OWNER" });
+    const dup = await api().post("/auth/register").set(OWNER).send({ name: "Ravi", email: "ravi@example.com", password: "password123", role: "OWNER", ...CONSENTS });
     expect(dup.status).toBe(409);
     expect(dup.body.error.message).toBe("You already have an owner account with this email. Sign in instead.");
   });

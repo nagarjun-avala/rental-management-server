@@ -263,3 +263,31 @@ ALTER TABLE "email_change_requests" ADD CONSTRAINT "email_change_requests_one_ac
 ALTER TABLE "admin_audit_log" DROP CONSTRAINT IF EXISTS "admin_audit_log_actor";
 ALTER TABLE "admin_audit_log" ADD CONSTRAINT "admin_audit_log_actor"
   CHECK ("adminId" IS NOT NULL OR "action" IN ('user.email.change'));
+
+-- ===========================================================================
+-- Consent log (contracts/legal.ts)
+-- ===========================================================================
+
+-- consent_records is proof of consent, so it is append-only. Allowed changes:
+-- withdrawing a consent once (withdrawnAt empty → set), and blanking the IP and
+-- browser (set to NULL) when an account is erased. Rows can't be deleted.
+CREATE OR REPLACE FUNCTION "consent_records_guard"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'consent_records is append-only: rows can''t be deleted';
+  END IF;
+  IF (to_jsonb(NEW) - 'withdrawnAt' - 'ip' - 'userAgent') <> (to_jsonb(OLD) - 'withdrawnAt' - 'ip' - 'userAgent')
+     OR (OLD."withdrawnAt" IS NOT NULL AND NEW."withdrawnAt" IS DISTINCT FROM OLD."withdrawnAt")
+     OR (NEW."ip" IS NOT NULL AND NEW."ip" IS DISTINCT FROM OLD."ip")
+     OR (NEW."userAgent" IS NOT NULL AND NEW."userAgent" IS DISTINCT FROM OLD."userAgent") THEN
+    RAISE EXCEPTION 'consent_records is append-only: a consent can only be withdrawn, once';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS "consent_records_guard" ON "consent_records";
+CREATE TRIGGER "consent_records_guard"
+  BEFORE UPDATE OR DELETE ON "consent_records"
+  FOR EACH ROW EXECUTE FUNCTION "consent_records_guard"();

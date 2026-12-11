@@ -8,6 +8,7 @@ import {
   confirmEmailChangeSchema,
   emailChangeSchema,
   forgotPasswordSchema,
+  giveConsentsSchema,
   loginSchema,
   registerSchema,
   resetPasswordSchema,
@@ -26,6 +27,7 @@ import { authUser, requireAuth } from "../../middleware/auth";
 import * as auth from "./service";
 import * as password from "./password";
 import * as emailChange from "./email-change";
+import * as consents from "../consents/service";
 
 export const authRouter = Router();
 
@@ -73,7 +75,7 @@ function send(res: Response, app: AppName, issued: { accessToken: string; refres
 authRouter.post("/register", limiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(registerSchema, req.body);
-  send(res, app, await auth.register(input, app, req.header("user-agent")), 201);
+  send(res, app, await auth.register(input, app, req.header("user-agent"), req.ip), 201);
 });
 
 authRouter.post("/login", limiter, async (req, res) => {
@@ -108,6 +110,21 @@ authRouter.get("/me", requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: authUser(req).sub } });
   if (!user) throw notFound("User");
   res.json({ user: auth.toUserDTO(user) });
+});
+
+// ---------- Consents (contracts/legal.ts) ----------
+/** The user's consent log and which purposes still need consent (none given, withdrawn, or the text changed). */
+authRouter.get("/consents", requireAuth, async (req, res) => {
+  res.json(await consents.consentStatus(authUser(req).sub));
+});
+
+/** Give consent again, after a text changed (or for accounts made before the consent log existed). */
+authRouter.post("/consents", requireAuth, async (req, res) => {
+  const claims = authUser(req);
+  const input = parse(giveConsentsSchema, req.body);
+  await consents.recordConsents(prisma, claims.sub, input.purposes, { app: claims.app, ip: req.ip, userAgent: req.header("user-agent") });
+  req.log.info({ purposes: input.purposes }, "Consents given");
+  res.status(201).json(await consents.consentStatus(claims.sub));
 });
 
 // ---------- Profile (Settings → Profile) ----------
