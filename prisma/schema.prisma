@@ -163,25 +163,25 @@ model PasswordResetToken {
 /// when its owner opens the confirmation link emailed to it. Like reset links, the link's token is never stored:
 /// it is an HMAC of the row id (modules/auth/email-change.ts), and only its SHA-256 is kept for lookup.
 model EmailChangeRequest {
-  id         String          @id
+  id          String          @id
   /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql).
-  userId     String?
-  user       User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  adminId    String?
-  admin      Admin?          @relation(fields: [adminId], references: [id], onDelete: Cascade)
-  oldEmail   String
-  newEmail   String
-  tokenHash  String          @unique
+  userId      String?
+  user        User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminId     String?
+  admin       Admin?          @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  oldEmail    String
+  newEmail    String
+  tokenHash   String          @unique
   /// Which frontend the link opens and is accepted from ("tenant" | "owner" | "admin").
-  app        String
-  expiresAt  DateTime
+  app         String
+  expiresAt   DateTime
   /// Set when the link is used, or voided by a newer request, a cancel, or another email change.
-  consumedAt DateTime?
+  consumedAt  DateTime?
   /// Set when the link was used and the new email applied.
   confirmedAt DateTime?
-  requestIp  String?
-  createdAt  DateTime        @default(now())
-  emails     EmailDelivery[]
+  requestIp   String?
+  createdAt   DateTime        @default(now())
+  emails      EmailDelivery[]
 
   @@index([userId, createdAt])
   @@index([adminId, createdAt])
@@ -444,10 +444,10 @@ model ListingReport {
 
 /// Append-only record of every admin action. Never updated or deleted by the app.
 model AdminAuditLog {
-  id          String   @id @default(cuid())
+  id          String          @id @default(cuid())
   /// The admin who acted. Null for self-service account changes an owner or tenant made (e.g. user.email.change).
   adminId     String?
-  admin       Admin?   @relation(fields: [adminId], references: [id])
+  admin       Admin?          @relation(fields: [adminId], references: [id])
   action      String
   targetType  String
   targetId    String
@@ -455,7 +455,9 @@ model AdminAuditLog {
   reason      String?
   note        String?
   ip          String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime        @default(now())
+  /// Security notices emailed to the admin an entry is about (2FA changes, temporary passwords).
+  emails      EmailDelivery[]
 
   @@index([createdAt])
   @@index([targetType, targetId])
@@ -484,12 +486,44 @@ model Admin {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
+  /// Set by a super admin's temporary password: the admin must choose a new password before doing anything else.
+  mustChangePassword         Boolean   @default(false)
+  /// A temporary password stops working after this time (null for a password the admin chose).
+  temporaryPasswordExpiresAt DateTime?
+
+  /// Two-factor sign-in (TOTP, authenticator app). Secrets are AES-256-GCM encrypted (lib/totp.ts), never stored in plain text.
+  /// Set when 2FA is on; null when off.
+  totpSecret           String?
+  totpEnabledAt        DateTime?
+  /// Secret shown during setup, waiting for the first code to confirm it.
+  totpPendingSecret    String?
+  totpPendingAt        DateTime?
+  /// Last 30-second step a code was accepted for, so a code can't be used twice.
+  totpLastStep         Int?
+  /// Wrong second-step codes in a row; at TWO_FACTOR_MAX_FAILURES sign-in is paused until twoFactorLockedUntil.
+  twoFactorFailures    Int       @default(0)
+  twoFactorLockedUntil DateTime?
+
   sessions        AdminSession[]
   actions         AdminAuditLog[]
   emailChanges    EmailChangeRequest[]
   emailDeliveries EmailDelivery[]
+  recoveryCodes   AdminRecoveryCode[]
 
   @@map("admins")
+}
+
+/// One-time recovery codes for admin two-factor sign-in. Only a SHA-256 of each code is stored.
+model AdminRecoveryCode {
+  id        String    @id @default(cuid())
+  adminId   String
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([adminId, codeHash])
+  @@map("admin_recovery_codes")
 }
 
 /// Admin refresh tokens, hashed, rotated on use; reuse of a rotated token revokes the family. Mirrors refresh_tokens.
@@ -1149,7 +1183,7 @@ enum EmailStatus {
 /// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
 model EmailDelivery {
   id              String              @id @default(cuid())
-  /// Exactly one of notificationId / passwordResetId / emailChangeId is set (CHECK in prisma/safeguards.sql).
+  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId is set (CHECK in prisma/safeguards.sql).
   notificationId  String?             @unique
   notification    Notification?       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   /// Password reset emails have no in-app notification: the link is rebuilt from the row at send time.
@@ -1158,6 +1192,9 @@ model EmailDelivery {
   /// Email change: the confirmation link (to the new address) and the "your email was changed" notice (to the old one).
   emailChangeId   String?
   emailChange     EmailChangeRequest? @relation(fields: [emailChangeId], references: [id], onDelete: Cascade)
+  /// Admin security notices (2FA turned on/off or reset, recovery code used, temporary password set): the email is built from the audit entry.
+  auditLogId      String?
+  auditLog        AdminAuditLog?      @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
   /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql). Admins only get account emails.
   userId          String?
   user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1178,6 +1215,7 @@ model EmailDelivery {
 
   @@index([status, nextAttemptAt])
   @@index([emailChangeId])
+  @@index([auditLogId])
   @@map("email_deliveries")
 }
 

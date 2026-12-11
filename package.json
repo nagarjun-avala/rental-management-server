@@ -23,7 +23,9 @@
     "worker:start": "node dist/worker.js",
     "billing:run": "tsx --env-file=.env scripts/run-billing.ts",
     "scores:backfill": "tsx --env-file=.env scripts/scores-backfill.ts",
-    "scores:backfill:start": "node dist/scripts/scores-backfill.js"
+    "scores:backfill:start": "node dist/scripts/scores-backfill.js",
+    "admin:2fa:reset": "tsx --env-file=.env scripts/admin-reset-2fa.ts",
+    "admin:2fa:reset:start": "node dist/scripts/admin-reset-2fa.js"
   },
   "keywords": [],
   "author": "",
@@ -49,6 +51,7 @@
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/pdfkit": "^0.17.7",
+    "@types/qrcode": "^1.5.6",
     "bcryptjs": "^3.0.3",
     "bullmq": "^6.7.12",
     "cookie-parser": "^1.4.7",
@@ -64,6 +67,7 @@
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
+    "qrcode": "^1.5.4",
     "zod": "^4.6.7"
   },
   "allowScripts": {

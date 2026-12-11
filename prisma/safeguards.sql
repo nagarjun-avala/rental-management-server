@@ -241,10 +241,11 @@ ALTER TABLE "kyc_profiles" ADD CONSTRAINT "kyc_profiles_pan_format" CHECK ("pan"
 -- Account: password reset emails
 -- ===========================================================================
 
--- An email has exactly one source: an in-app notification, a password reset link, or an email change.
+-- An email has exactly one source: an in-app notification, a password reset link, an email change,
+-- or an admin security notice (an audit log entry: 2FA changes, temporary passwords).
 ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_source";
 ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_source"
-  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId") = 1);
+  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId", "auditLogId") = 1);
 -- ... and exactly one recipient account: an owner/tenant or an admin.
 ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_recipient";
 ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_recipient"

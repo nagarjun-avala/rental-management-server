@@ -1,7 +1,8 @@
 /**
  * Email outbox. notify() (lib/notify.ts) writes an EmailDelivery row next to each notification that should be
  * emailed, in the same transaction. Password reset links (modules/auth/password.ts) and email change emails
- * (modules/auth/email-change.ts, also for admins) queue a row with no notification. This module sends QUEUED rows:
+ * (modules/auth/email-change.ts, also for admins) and admin security notices (modules/admin/two-factor.ts, from an
+ * audit log entry) queue a row with no notification. This module sends QUEUED rows:
  *   - right after notify() (a short timer in the same process), and
  *   - every EMAIL_SWEEP_SECONDS in the API process, and every minute in the worker, for retries and for rows a
  *     crash left behind.
@@ -15,6 +16,7 @@ import type { Prisma } from "../generated/prisma/client";
 import { renderEmail, type EmailContent } from "./email-template";
 import { resetEmailContent } from "../modules/auth/password";
 import { emailChangeContent } from "../modules/auth/email-change";
+import { securityNoticeContent } from "../modules/admin/two-factor";
 import { logger } from "./logger";
 import { emailEnabled, mailTransport, PermanentEmailError } from "./mailer";
 import { prisma } from "./prisma";
@@ -66,6 +68,7 @@ async function deliver(id: string) {
       notification: true,
       passwordReset: true,
       emailChange: true,
+      auditLog: { include: { admin: { select: { name: true } } } },
       user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
       admin: { select: { id: true, email: true, name: true, isActive: true } },
     },
@@ -97,6 +100,11 @@ async function deliver(id: string) {
     if (!account.isActive) return skip("Account disabled");
     const c = emailChangeContent(account, d.emailChange, d.type, d.toEmail ?? account.email);
     if (!c) return skip("Confirmation link expired or replaced");
+    content = c;
+  } else if (d.auditLog && d.admin) {
+    // Admin security notices (2FA changes, temporary passwords): built from the audit entry.
+    const c = securityNoticeContent(d.admin, d.auditLog);
+    if (!c) return skip("Nothing to send");
     content = c;
   } else if (d.notification) {
     content = {

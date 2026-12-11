@@ -52,6 +52,7 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
 | `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
+| `npm run admin:2fa:reset -- <email>` | Break-glass: switch off an admin's two-factor sign-in from the shell (`admin:2fa:reset:start` from the build, e.g. Render shell). Audited and emailed |
 
 ## Environment
 
@@ -80,6 +81,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+| `ADMIN_2FA_ENCRYPTION_KEY` | derived from `JWT_ACCESS_SECRET` | Encrypts admins' two-factor secrets (32+ characters). Set it so rotating `JWT_ACCESS_SECRET` doesn't switch off everyone's 2FA. Changing it later switches off 2FA for every admin |
 | `TENANT_APP_URL`, `OWNER_APP_URL`, `ADMIN_APP_URL` | `http://localhost:3000`, `http://localhost:3001`, `http://localhost:3002` | App addresses used for links in emails (admins only get account emails, e.g. email change) |
 | `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
 | `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |
@@ -111,7 +113,16 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - **Forgot / reset** (`modules/auth/password.ts`): `POST /auth/password/forgot {email}` always answers `202` with the same message, and does the work after responding, so it can't be used to find out which emails have accounts. For an active owner or tenant it saves a `password_reset_tokens` row and queues the email in the email outbox (no in-app notification). The link is `<OWNER_APP_URL or TENANT_APP_URL>/reset-password#token=...`, picked by the account's role; the token is in the `#fragment` so it never reaches the app host's logs. It is an HMAC of the row id with a key derived from `JWT_ACCESS_SECRET`, and only its SHA-256 is stored. Links last 30 minutes, work once, are only accepted from their own app, and a newer link voids older ones. Limits: 5 requests per IP per 15 minutes, and per account one link a minute and 5 an hour (extra requests are dropped silently).
 - `POST /auth/password/reset {token, password}` sets the password, revokes every refresh session, voids other links, and sends an `account.password_changed` notice (in-app + email). The apps then send the user to sign in.
 - **Change** `POST /auth/password/change {currentPassword, newPassword}` (signed in): keeps the session of the refresh cookie sent with it, revokes the rest, voids reset links, sends the same notice.
-- **Admins** `POST /admin/auth/password {currentPassword, newPassword}` (12+ characters): keeps this session, revokes the admin's others, writes `admin.password.change` to the audit log. No admin reset by email yet.
+- **Admins** `POST /admin/auth/password {currentPassword, newPassword}` (12+ characters): keeps this session, revokes the admin's others, writes `admin.password.change` to the audit log. Also how an admin replaces a temporary password. No admin reset by email: a super admin sets a temporary password instead (below).
+- **Temporary password (super admins)** `POST /admin/team/:id/temporary-password {note?}`: the server makes up a password (`XXXX-XXXX-XXXX-XXXX`), returns it once (`Cache-Control: no-store`), signs the admin out everywhere and emails them a notice without the password. It works for 72 hours (`TEMPORARY_PASSWORD_TTL_HOURS`; then login answers `TEMPORARY_PASSWORD_EXPIRED`). Until they choose a new password (`POST /admin/auth/password`), every admin route except `GET /admin/auth/me` answers `403 PASSWORD_CHANGE_REQUIRED`. Audited as `admin.password.temporary`. Not on yourself. Two-factor sign-in stays on.
+
+## Admin two-factor sign-in
+
+Optional per admin (the console nudges admins without it). TOTP authenticator apps (SHA-1, 6 digits, 30 s; `lib/totp.ts`), logic in `modules/admin/two-factor.ts`.
+- **Setup** (My account): `POST /admin/auth/2fa/setup` returns `{secret, otpauthUrl, qrSvg}` and keeps the secret pending for 15 minutes; `POST /admin/auth/2fa/enable {code}` turns it on, returns 10 one-time recovery codes (only SHA-256 hashes stored, table `admin_recovery_codes`) and signs out the admin's other sessions. `GET /admin/auth/2fa` is the status, `POST /2fa/recovery-codes {code}` makes new codes, `POST /2fa/disable {currentPassword, code}` (code or recovery code) turns it off. Secrets are AES-256-GCM encrypted in `admins.totpSecret`.
+- **Sign-in**: with 2FA on, `POST /admin/auth/login` answers `{twoFactorRequired, challengeToken, expiresAt}` (5 minutes, tied to the current password) instead of a session; `POST /admin/auth/login/2fa {challengeToken, code | recoveryCode}` returns the session. Each code works once (`totpLastStep`); 5 wrong codes in a row pause the step for 15 minutes.
+- **Reset**: a super admin uses `POST /admin/team/:id/2fa/reset {note?}` (signs them out). If no super admin can sign in, `npm run admin:2fa:reset -- <email>` from the server shell.
+- Audit actions: `admin.2fa.enable`, `.disable`, `.recovery_codes.regenerate`, `.recovery_code.use`, `.reset`. Each emails the admin it's about: `email_deliveries.auditLogId` points at the audit entry (one-source CHECK in `safeguards.sql`).
 - Already-issued access tokens stay valid until they expire (`ACCESS_TOKEN_TTL_SECONDS`, 15 minutes by default).
 - Needs email set up (`EMAIL_DRIVER`); without it, forgot-password requests are logged as a warning and nothing is sent. With `EMAIL_DRIVER=log` the link appears in the server log (development only).
 
