@@ -7,6 +7,7 @@ import bcrypt from "bcryptjs";
 import { refreshHomeRatings } from "../modules/reviews/routes";
 import { PaymentMethod, PrismaClient, type Role } from "../generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { CONSENT_PURPOSES, CONSENT_VERSIONS } from "../contracts";
 
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -35,7 +36,7 @@ const PASSWORD = "password123";
 const SEED_STARTED = new Date();
 
 async function user(email: string, name: string, role: Role) {
-  return prisma.user.upsert({
+  const u = await prisma.user.upsert({
     where: { email_role: { email, role } },
     update: {},
     create: {
@@ -45,6 +46,14 @@ async function user(email: string, name: string, role: Role) {
       passwordHash: await bcrypt.hash(PASSWORD, 12),
     },
   });
+  // Demo accounts get the sign-up consents (as if they ticked the boxes), so the apps don't ask again on sign-in.
+  const consented = await prisma.consentRecord.findMany({ where: { userId: u.id }, select: { purpose: true, version: true } });
+  const missing = CONSENT_PURPOSES.filter((p) => !consented.some((c) => c.purpose === p && c.version === CONSENT_VERSIONS[p]));
+  if (missing.length)
+    await prisma.consentRecord.createMany({
+      data: missing.map((purpose) => ({ userId: u.id, purpose, version: CONSENT_VERSIONS[purpose], app: role === "OWNER" ? "owner" : "tenant" })),
+    });
+  return u;
 }
 
 async function main() {

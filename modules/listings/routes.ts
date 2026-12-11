@@ -12,6 +12,7 @@ import {
   listingUpdateSchema,
   LISTING_STATUSES,
   scoreBandOf,
+  SCORE_SHARE_CONSENT_VERSION,
 } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
@@ -270,7 +271,7 @@ listingsRouter.post("/:id/enquiries", requireAuth, requireRole("TENANT"), async 
         scoreAtApply: tenant?.trustScore ?? null, offerKind: input.offerKind ?? null, offerNote: input.offerKind ? (input.offerNote ?? null) : null,
       },
     });
-    if (input.shareScore) await tx.scoreShare.create({ data: { enquiryId: created.id, tenantId: me.sub, ownerId: l.property.ownerId } });
+    if (input.shareScore) await tx.scoreShare.create({ data: { enquiryId: created.id, tenantId: me.sub, ownerId: l.property.ownerId, consentVersion: SCORE_SHARE_CONSENT_VERSION } });
     return tx.enquiry.findUniqueOrThrow({ where: { id: created.id }, include: enquiryInclude });
   });
   res.status(201).json(enquiryDTO(e));

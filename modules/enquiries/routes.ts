@@ -1,5 +1,5 @@
 import { Router, type Request } from "express";
-import { enquiryStatusSchema } from "../../contracts";
+import { enquiryStatusSchema, SCORE_SHARE_CONSENT_VERSION } from "../../contracts";
 import { conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
@@ -56,8 +56,9 @@ enquiriesRouter.post("/:id/share-score", requireRole("TENANT"), async (req, res)
   if (e.listing.kind !== "RENT") throw conflict("Scores are shared on rent enquiries only");
   await prisma.scoreShare.upsert({
     where: { enquiryId: e.id },
-    create: { enquiryId: e.id, tenantId: e.fromUserId, ownerId: e.listing.property.ownerId },
-    update: { revokedAt: null },
+    create: { enquiryId: e.id, tenantId: e.fromUserId, ownerId: e.listing.property.ownerId, consentVersion: SCORE_SHARE_CONSENT_VERSION },
+    // Sharing again is a fresh consent to the current text (updatedAt records when).
+    update: { revokedAt: null, consentVersion: SCORE_SHARE_CONSENT_VERSION },
   });
   const updated = await prisma.enquiry.findUniqueOrThrow({ where: { id: e.id }, include: enquiryInclude });
   res.json(enquiryDTO(updated));

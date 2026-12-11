@@ -5,7 +5,8 @@ import { config } from "../../config";
 import { prisma } from "../../lib/prisma";
 import { conflict, forbidden, unauthorized } from "../../lib/errors";
 import { hashToken, newOpaqueToken, signAccessToken } from "../../lib/tokens";
-import type { AppName, LoginInput, RegisterInput, UserDTO } from "../../contracts";
+import { CONSENT_PURPOSES, type AppName, type LoginInput, type RegisterInput, type UserDTO } from "../../contracts";
+import { recordConsents } from "../consents/service";
 
 /**
  * Which role each frontend signs in to. HomeLedger staff are admins, not users, and sign in through /admin/auth.
@@ -39,7 +40,7 @@ async function issueTokens(user: User, app: AppName, familyId: string, userAgent
   return { accessToken, refreshToken, refreshTokenId: row.id, user: toUserDTO(user) };
 }
 
-export async function register(input: RegisterInput, app: AppName, userAgent?: string) {
+export async function register(input: RegisterInput, app: AppName, userAgent?: string, ip?: string) {
   if (ROLE_FOR_APP[app] !== input.role) {
     throw forbidden(`Use the ${APP_FOR_ROLE[input.role]} app to create this account`);
   }
@@ -48,14 +49,15 @@ export async function register(input: RegisterInput, app: AppName, userAgent?: s
   if (existing) throw taken();
   let user: User;
   try {
-    user = await prisma.user.create({
-      data: {
-        name: input.name,
-        email: input.email,
-        phone: input.phone,
-        role: input.role,
-        passwordHash: await bcrypt.hash(input.password, 12),
-      },
+    const passwordHash = await bcrypt.hash(input.password, 12);
+    // The account and its sign-up consents (terms, privacy, HomeTrust: each a separate ticked box, checked by
+    // registerSchema) are created together, so no account exists without its consent log.
+    user = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.create({
+        data: { name: input.name, email: input.email, phone: input.phone, role: input.role, passwordHash },
+      });
+      await recordConsents(tx, u.id, CONSENT_PURPOSES, { app, ip, userAgent });
+      return u;
     });
   } catch (err) {
     // Two sign-ups with the same email raced: the unique (email, role) index kept one.

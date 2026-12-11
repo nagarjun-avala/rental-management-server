@@ -15,6 +15,7 @@ import {
   ADMIN_ROLES,
   TENANT_PREFERENCES,
 } from "./enums";
+import { signupConsentFields } from "./legal";
 
 /** Integer paise, non-negative, capped at ₹100 crore to catch unit mistakes. */
 export const paise = z.number().int().nonnegative().max(100_00_00_000_00);
@@ -38,6 +39,8 @@ export const registerSchema = z.object({
   phone: indianPhone.optional(),
   password: passwordRule,
   role: z.enum(SIGNUP_ROLES),
+  // Separate, unticked checkboxes on the sign-up form; each consent is logged with its text version.
+  ...signupConsentFields,
 });
 export type RegisterInput = z.infer<typeof registerSchema>;
 
