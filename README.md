@@ -118,6 +118,12 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - `consent_records` is append-only in the database (`consent_records_guard` in `prisma/safeguards.sql`): a consent can only be withdrawn once, and IP/browser blanked; rows can't be deleted.
 - Score sharing on an enquiry stores the version of the sharing text on `score_shares.consentVersion`; the box always starts unticked.
 
+## Your data: download and close account (Settings → Privacy)
+
+- `GET /auth/me/export`: everything about the account as a JSON attachment (secrets and storage keys stripped, other people's enquiries left out). 10 per hour per IP.
+- `GET /auth/me/close`: `{ canClose, blockers }`. Open leases, unpaid invoices, payments waiting for confirmation, open disputes, unsettled deposits and pending repair bills block closing.
+- `POST /auth/me/close { password, confirm: "DELETE" }`: withdraws every consent and erases personal data (`modules/privacy/service.ts`). The user row is kept and anonymized ("Deleted user", `deleted-<id>@deleted.invalid`, `closedAt` set, can't be re-enabled by admins) because leases, invoices, payments, the ledger, score events and the audit log point at it and are append-only. KYC files are deleted from storage; PAN, income, references, UPI ID, saved searches, notifications and enquiry messages are erased; live listings are archived. Logged as `user.account.close` in the admin audit log. The same email can sign up again.
+
 ## Passwords
 
 - **Forgot / reset** (`modules/auth/password.ts`): `POST /auth/password/forgot {email}` always answers `202` with the same message, and does the work after responding, so it can't be used to find out which emails have accounts. For an active owner or tenant it saves a `password_reset_tokens` row and queues the email in the email outbox (no in-app notification). The link is `<OWNER_APP_URL or TENANT_APP_URL>/reset-password#token=...`, picked by the account's role; the token is in the `#fragment` so it never reaches the app host's logs. It is an HMAC of the row id with a key derived from `JWT_ACCESS_SECRET`, and only its SHA-256 is stored. Links last 30 minutes, work once, are only accepted from their own app, and a newer link voids older ones. Limits: 5 requests per IP per 15 minutes, and per account one link a minute and 5 an hour (extra requests are dropped silently).

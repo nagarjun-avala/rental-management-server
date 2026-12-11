@@ -103,6 +103,9 @@ model User {
   /// Set when an admin disables the account (see admin_audit_log for who and why).
   disabledAt        DateTime?
   disabledReason    String?
+  /// Set when the user closed the account themselves (Settings → Privacy): consents withdrawn, personal data erased,
+  /// records the other party or the law needs kept under "Deleted user". Can't be re-enabled.
+  closedAt          DateTime?
   lastLoginAt       DateTime?
   /// Last password change (reset link or Settings → Security).
   passwordChangedAt DateTime?

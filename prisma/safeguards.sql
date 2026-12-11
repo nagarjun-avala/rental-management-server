@@ -262,7 +262,7 @@ ALTER TABLE "email_change_requests" ADD CONSTRAINT "email_change_requests_one_ac
 -- Only admin-side audit rows can have no admin: self-service changes by owners and tenants.
 ALTER TABLE "admin_audit_log" DROP CONSTRAINT IF EXISTS "admin_audit_log_actor";
 ALTER TABLE "admin_audit_log" ADD CONSTRAINT "admin_audit_log_actor"
-  CHECK ("adminId" IS NOT NULL OR "action" IN ('user.email.change'));
+  CHECK ("adminId" IS NOT NULL OR "action" IN ('user.email.change', 'user.account.close'));
 
 -- ===========================================================================
 -- Consent log (contracts/legal.ts)
