@@ -104,6 +104,7 @@ model User {
 
   refreshTokens   RefreshToken[]
   passwordResets  PasswordResetToken[]
+  emailChanges    EmailChangeRequest[]
   properties      Property[]
   enquiries       Enquiry[]
   savedSearches   SavedSearch[]
@@ -156,6 +157,35 @@ model PasswordResetToken {
 
   @@index([userId, createdAt])
   @@map("password_reset_tokens")
+}
+
+/// Email change from Settings → Profile (owners, tenants and admins). The new address only replaces the old one
+/// when its owner opens the confirmation link emailed to it. Like reset links, the link's token is never stored:
+/// it is an HMAC of the row id (modules/auth/email-change.ts), and only its SHA-256 is kept for lookup.
+model EmailChangeRequest {
+  id         String          @id
+  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql).
+  userId     String?
+  user       User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminId    String?
+  admin      Admin?          @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  oldEmail   String
+  newEmail   String
+  tokenHash  String          @unique
+  /// Which frontend the link opens and is accepted from ("tenant" | "owner" | "admin").
+  app        String
+  expiresAt  DateTime
+  /// Set when the link is used, or voided by a newer request, a cancel, or another email change.
+  consumedAt DateTime?
+  /// Set when the link was used and the new email applied.
+  confirmedAt DateTime?
+  requestIp  String?
+  createdAt  DateTime        @default(now())
+  emails     EmailDelivery[]
+
+  @@index([userId, createdAt])
+  @@index([adminId, createdAt])
+  @@map("email_change_requests")
 }
 
 model RefreshToken {
@@ -415,8 +445,9 @@ model ListingReport {
 /// Append-only record of every admin action. Never updated or deleted by the app.
 model AdminAuditLog {
   id          String   @id @default(cuid())
-  adminId     String
-  admin       Admin    @relation(fields: [adminId], references: [id])
+  /// The admin who acted. Null for self-service account changes an owner or tenant made (e.g. user.email.change).
+  adminId     String?
+  admin       Admin?   @relation(fields: [adminId], references: [id])
   action      String
   targetType  String
   targetId    String
@@ -453,8 +484,10 @@ model Admin {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  sessions AdminSession[]
-  actions  AdminAuditLog[]
+  sessions        AdminSession[]
+  actions         AdminAuditLog[]
+  emailChanges    EmailChangeRequest[]
+  emailDeliveries EmailDelivery[]
 
   @@map("admins")
 }
@@ -1116,14 +1149,22 @@ enum EmailStatus {
 /// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
 model EmailDelivery {
   id              String              @id @default(cuid())
-  /// Exactly one of notificationId / passwordResetId is set (CHECK in prisma/safeguards.sql).
+  /// Exactly one of notificationId / passwordResetId / emailChangeId is set (CHECK in prisma/safeguards.sql).
   notificationId  String?             @unique
   notification    Notification?       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   /// Password reset emails have no in-app notification: the link is rebuilt from the row at send time.
   passwordResetId String?             @unique
   passwordReset   PasswordResetToken? @relation(fields: [passwordResetId], references: [id], onDelete: Cascade)
-  userId          String
-  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Email change: the confirmation link (to the new address) and the "your email was changed" notice (to the old one).
+  emailChangeId   String?
+  emailChange     EmailChangeRequest? @relation(fields: [emailChangeId], references: [id], onDelete: Cascade)
+  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql). Admins only get account emails.
+  userId          String?
+  user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminId         String?
+  admin           Admin?              @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  /// Send here instead of the account's current email (email change emails).
+  toEmail         String?
   type            String
   status          EmailStatus         @default(QUEUED)
   attempts        Int                 @default(0)
@@ -1136,6 +1177,7 @@ model EmailDelivery {
   updatedAt       DateTime            @updatedAt
 
   @@index([status, nextAttemptAt])
+  @@index([emailChangeId])
   @@map("email_deliveries")
 }
 

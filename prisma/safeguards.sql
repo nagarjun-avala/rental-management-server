@@ -241,7 +241,24 @@ ALTER TABLE "kyc_profiles" ADD CONSTRAINT "kyc_profiles_pan_format" CHECK ("pan"
 -- Account: password reset emails
 -- ===========================================================================
 
--- An email is either for an in-app notification or for a password reset link, never both or neither.
+-- An email has exactly one source: an in-app notification, a password reset link, or an email change.
 ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_source";
 ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_source"
-  CHECK (("notificationId" IS NULL) <> ("passwordResetId" IS NULL));
+  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId") = 1);
+-- ... and exactly one recipient account: an owner/tenant or an admin.
+ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_recipient";
+ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_recipient"
+  CHECK (num_nonnulls("userId", "adminId") = 1);
+
+-- ===========================================================================
+-- Account: email changes (Settings → Profile)
+-- ===========================================================================
+
+-- A request belongs to exactly one account: an owner/tenant or an admin.
+ALTER TABLE "email_change_requests" DROP CONSTRAINT IF EXISTS "email_change_requests_one_account";
+ALTER TABLE "email_change_requests" ADD CONSTRAINT "email_change_requests_one_account"
+  CHECK (num_nonnulls("userId", "adminId") = 1);
+-- Only admin-side audit rows can have no admin: self-service changes by owners and tenants.
+ALTER TABLE "admin_audit_log" DROP CONSTRAINT IF EXISTS "admin_audit_log_actor";
+ALTER TABLE "admin_audit_log" ADD CONSTRAINT "admin_audit_log_actor"
+  CHECK ("adminId" IS NOT NULL OR "action" IN ('user.email.change'));

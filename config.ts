@@ -56,6 +56,8 @@ const envSchema = z.object({
    * (DigiLocker, Aadhaar offline e-KYC, PAN verification API) plugs in behind modules/kyc/provider.ts later.
    */
   KYC_PROVIDER: z.enum(["manual"]).default("manual"),
+  /** Admin console address, for links in admins' account emails (email change confirmation). */
+  ADMIN_APP_URL: z.string().url().default("http://localhost:3002"),
   /** Owner app address, for links in owners' emails. */
   OWNER_APP_URL: z.string().url().default("http://localhost:3001"),
   /**

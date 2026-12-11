@@ -4,7 +4,21 @@ import rateLimit from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import type { Admin } from "../../generated/prisma/client";
 import { config } from "../../config";
-import { ADMIN_APP, ADMIN_ROLE_PERMISSIONS, APP_HEADER, adminChangePasswordSchema, adminLoginSchema, type AdminDTO } from "../../contracts";
+import {
+  ADMIN_APP,
+  ADMIN_ROLE_PERMISSIONS,
+  APP_HEADER,
+  adminChangePasswordSchema,
+  adminLoginSchema,
+  adminUpdateProfileSchema,
+  confirmEmailChangeSchema,
+  emailChangeSchema,
+  type AdminDTO,
+  type EmailChangeStatusDTO,
+  type EmailChangedDTO,
+} from "../../contracts";
+import { emailEnabled } from "../../lib/mailer";
+import * as emailChange from "../auth/email-change";
 import { badRequest, notFound, unauthorized } from "../../lib/errors";
 import { recordAudit } from "./audit";
 import { parse } from "../../lib/http";
@@ -148,4 +162,47 @@ adminAuthRouter.post("/password", limiter, requireAdmin, async (req, res) => {
     await recordAudit(tx, req, { action: "admin.password.change", targetType: "admin", targetId: admin.id, targetLabel: admin.name });
   });
   res.status(204).end();
+});
+
+// ---------- Own profile (My account) ----------
+/** An admin changes their own name. Recorded in the audit log. */
+adminAuthRouter.patch("/me", requireAdmin, async (req, res) => {
+  checkHeader(req);
+  const { name } = parse(adminUpdateProfileSchema, req.body);
+  const me = currentAdmin(req);
+  const admin = await prisma.$transaction(async (tx) => {
+    const before = await tx.admin.findUniqueOrThrow({ where: { id: me.id } });
+    if (before.name === name) return before;
+    const a = await tx.admin.update({ where: { id: me.id }, data: { name } });
+    await recordAudit(tx, req, { action: "admin.name.change", targetType: "admin", targetId: a.id, targetLabel: name, note: `${before.name} → ${name}` });
+    return a;
+  });
+  res.json({ admin: adminDTO(admin) });
+});
+
+adminAuthRouter.get("/email/change", requireAdmin, async (req, res) => {
+  const body: EmailChangeStatusDTO = { pending: await emailChange.pendingEmailChange({ kind: "admin", id: currentAdmin(req).id }), emailEnabled: emailEnabled() };
+  res.json(body);
+});
+
+/** Emails a confirmation link to the new address. The email changes only when that link is opened (then audited). */
+adminAuthRouter.post("/email/change", limiter, requireAdmin, async (req, res) => {
+  checkHeader(req);
+  const input = parse(emailChangeSchema, req.body);
+  const pending = await emailChange.requestEmailChange({ kind: "admin", id: currentAdmin(req).id }, input, req.ip);
+  res.status(202).json({ pending, emailEnabled: true } satisfies EmailChangeStatusDTO);
+});
+
+adminAuthRouter.delete("/email/change", requireAdmin, async (req, res) => {
+  checkHeader(req);
+  await emailChange.cancelEmailChange({ kind: "admin", id: currentAdmin(req).id });
+  res.status(204).end();
+});
+
+/** From the emailed link. Needs no session. */
+adminAuthRouter.post("/email/confirm", limiter, async (req, res) => {
+  checkHeader(req);
+  const { token } = parse(confirmEmailChangeSchema, req.body);
+  const done = await emailChange.confirmEmailChange(token, "admin", req.ip);
+  res.json({ email: done.newEmail } satisfies EmailChangedDTO);
 });

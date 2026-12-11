@@ -80,7 +80,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
-| `TENANT_APP_URL`, `OWNER_APP_URL` | `http://localhost:3000`, `http://localhost:3001` | App addresses used for links in emails |
+| `TENANT_APP_URL`, `OWNER_APP_URL`, `ADMIN_APP_URL` | `http://localhost:3000`, `http://localhost:3001`, `http://localhost:3002` | App addresses used for links in emails (admins only get account emails, e.g. email change) |
 | `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
 | `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |
 | `EMAIL_REPLY_TO` | empty | Where replies go, e.g. a support inbox |
@@ -114,6 +114,15 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - **Admins** `POST /admin/auth/password {currentPassword, newPassword}` (12+ characters): keeps this session, revokes the admin's others, writes `admin.password.change` to the audit log. No admin reset by email yet.
 - Already-issued access tokens stay valid until they expire (`ACCESS_TOKEN_TTL_SECONDS`, 15 minutes by default).
 - Needs email set up (`EMAIL_DRIVER`); without it, forgot-password requests are logged as a warning and nothing is sent. With `EMAIL_DRIVER=log` the link appears in the server log (development only).
+
+## Profile and email changes
+
+- **Name and phone** `PATCH /auth/me {name?, phone?}` (phone `null` or `""` removes it). An owner's new name clears the listing cache, since listing pages and search cards show it. Admins: `PATCH /admin/auth/me {name}`, audited as `admin.name.change`.
+- **Email** (`modules/auth/email-change.ts`), for owners/tenants under `/auth/email/*` and admins under `/admin/auth/email/*`:
+  - `POST .../email/change {newEmail, currentPassword}` checks the password and that no other account in the same table (users, or admins) uses the address, saves an `email_change_requests` row and queues a confirmation email **to the new address**. Nothing changes yet; the account keeps signing in with the old email. `GET .../email/change` shows the waiting change (and whether email is set up); `DELETE` cancels it.
+  - The link is `<app URL>/confirm-email#token=...` for the account's app (tenant, owner or admin). Tokens work like reset links: HMAC of the row id, only the SHA-256 stored, 30 minutes, single use, newest only, accepted only from their own app. Limits: one request a minute and 5 an hour per account (`429`).
+  - `POST .../email/confirm {token}` (no session needed) applies it if the address is still free (`409` otherwise), emails a notice **to the old address**, voids password reset links, writes `user.email.change` (no admin: self-service) or `admin.email.change` to the audit log with `old → new`, and adds an in-app notice for owners/tenants. Sessions stay signed in.
+  - Needs email set up: without a provider the request answers `503` and the apps turn the form off.
 
 ## Caching
 
