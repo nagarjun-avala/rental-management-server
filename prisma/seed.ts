@@ -17,7 +17,7 @@ import { prisma as appPrisma } from "../lib/prisma";
 import { setCacheStore } from "../lib/cache";
 import { runScoreRefreshAll } from "../modules/scores/jobs";
 import { generateAgreement } from "../modules/documents/service";
-import { rebuildProfile } from "../modules/kyc/service";
+import { panFields, rebuildProfile } from "../modules/kyc/service";
 import { nextRunAt } from "../modules/reports/admin-reports";
 import { footer, header, render } from "../lib/pdf";
 import {
@@ -717,10 +717,10 @@ async function seedPhase5() {
   await doc(priya.id, "ID_AADHAAR", 26, { last4: "4821" });
   await doc(priya.id, "INCOME_PROOF", 5, { extracted: { monthlyIncomePaise: 1_40_000_00, employer: "Infosys" } });
   const prop = await prisma.property.findFirst({ where: { ownerId: owner.id }, orderBy: { createdAt: "asc" } });
-  await doc(owner.id, "ID_PAN", 30, { last4: "234F", extracted: { pan: "ABCPS1234F" } });
+  await doc(owner.id, "ID_PAN", 30, { last4: "234F", extracted: panFields("OWNER", "ABCPS1234F") });
   await doc(owner.id, "OWNERSHIP_PROOF", 3, { extracted: prop ? { propertyId: prop.id, propertyTitle: prop.title, note: "Property tax receipt 2026-27" } : {} });
   if (asha) {
-    await doc(asha.id, "ID_PAN", 200, { last4: "567K", extracted: { pan: "BXRPR4567K" }, approved: true });
+    await doc(asha.id, "ID_PAN", 200, { last4: "567K", extracted: panFields("TENANT", "BXRPR4567K"), approved: true });
     await prisma.kycProfile.upsert({ where: { userId: asha.id }, create: { userId: asha.id, legalName: "Asha Rao" }, update: {} });
     await rebuildProfile(asha.id, prisma as never);
     await prisma.reference.create({ data: { tenantId: asha.id, name: "Kiran Shetty", relation: "Previous landlord", phone: "+91 98860 12345", tokenHash: crypto.randomBytes(32).toString("hex"), confirmedAt: new Date(now - 150 * H) } });

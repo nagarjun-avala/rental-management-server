@@ -12,7 +12,7 @@ import { notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { queueScoreRefresh } from "../scores/hooks";
-import { badgesFor, decideDocument, documentDTO, maskPan, referenceDTO } from "../kyc/service";
+import { badgesFor, decideDocument, documentDTO, maskPan, panHash, referenceDTO, verifiedPanOwners } from "../kyc/service";
 import { recordAudit } from "./audit";
 import { currentAdmin, requirePermission } from "./guard";
 
@@ -27,8 +27,11 @@ async function itemDTOs(rows: Row[]): Promise<AdminKycItemDTO[]> {
   if (!rows.length) return [];
   const shas = rows.map((r) => r.sha256);
   const dupes = await prisma.kycDocument.findMany({ where: { sha256: { in: shas }, status: { notIn: ["REJECTED"] } }, select: { id: true, sha256: true, userId: true } });
-  const pans = rows.map((r) => (r.extracted as { pan?: string }).pan).filter((p): p is string => !!p);
-  const panOwners = pans.length ? await prisma.kycProfile.findMany({ where: { pan: { in: pans }, panVerifiedAt: { not: null } }, select: { userId: true, pan: true } }) : [];
+  const hashOfRow = (r: Row) => {
+    const x = r.extracted as { pan?: string; panHash?: string };
+    return x.panHash ?? (x.pan ? panHash(x.pan) : null);
+  };
+  const panOwners = await verifiedPanOwners(rows.map(hashOfRow).filter((h): h is string => !!h));
   const adminIds = [...new Set(rows.map((r) => r.reviewedByAdminId).filter((x): x is string => !!x))];
   const admins = new Map((await prisma.admin.findMany({ where: { id: { in: adminIds } }, select: { id: true, name: true } })).map((a) => [a.id, a]));
   const now = Date.now();
@@ -36,8 +39,8 @@ async function itemDTOs(rows: Row[]): Promise<AdminKycItemDTO[]> {
     rows.map(async (r) => {
       const flags: string[] = [];
       if (dupes.some((d) => d.sha256 === r.sha256 && d.userId !== r.userId)) flags.push("Same file used on another account");
-      const pan = (r.extracted as { pan?: string }).pan;
-      if (pan && panOwners.some((p) => p.pan === pan && p.userId !== r.userId)) flags.push("PAN already verified on another account");
+      const h = hashOfRow(r);
+      if (h && (panOwners.get(h) ?? []).some((u) => u !== r.userId)) flags.push("PAN already verified on another account");
       if (r.type === "ID_AADHAAR") flags.push("Check the copy is masked (only the last 4 digits visible)");
       return {
         ...(await documentDTO(r, true)),

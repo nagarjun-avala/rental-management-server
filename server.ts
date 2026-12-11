@@ -5,10 +5,15 @@ import { cacheEnabled } from "./lib/cache";
 import { startEmailSender } from "./lib/email-outbox";
 import { logger } from "./lib/logger";
 import { prisma, warmUpDatabase } from "./lib/prisma";
+import { trimStoredPans } from "./modules/kyc/service";
 
 const server = createApp().listen(config.PORT, () => {
   logger.info({ port: config.PORT }, `HomeLedger API listening on :${config.PORT}`);
   void warmUpDatabase();
+  // Tenants' full PAN isn't stored any more: trim any left from before (no-op once done).
+  trimStoredPans()
+    .then((r) => (r.documents || r.profiles) && logger.info(r, "Trimmed stored tenant PANs to last 4 digits"))
+    .catch((err) => logger.error({ err }, "Couldn't trim stored tenant PANs"));
   // Read cache: connect now (Redis) so the first requests can use it.
   cacheEnabled();
   // Emails: sends queued notification emails (also done by the worker; either alone is enough).
