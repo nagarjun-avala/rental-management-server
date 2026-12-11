@@ -1,18 +1,21 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
-import type { Role, User } from "../../generated/prisma/client";
+import { Prisma, type Role, type User } from "../../generated/prisma/client";
 import { config } from "../../config";
 import { prisma } from "../../lib/prisma";
 import { conflict, forbidden, unauthorized } from "../../lib/errors";
 import { hashToken, newOpaqueToken, signAccessToken } from "../../lib/tokens";
 import type { AppName, LoginInput, RegisterInput, UserDTO } from "../../contracts";
 
-/** Which roles may sign in to which frontend. HomeLedger staff are admins, not users, and sign in through /admin/auth. */
-const APP_ROLES: Record<AppName, Role[]> = {
-  owner: ["OWNER"],
-  tenant: ["TENANT"],
-};
+/**
+ * Which role each frontend signs in to. HomeLedger staff are admins, not users, and sign in through /admin/auth.
+ * Email is unique per role, so one person can have a tenant account and an owner account with the same email:
+ * two separate accounts (own password, KYC and HomeTrust score), and each app only ever sees its own.
+ */
+export const ROLE_FOR_APP: Record<AppName, Role> = { owner: "OWNER", tenant: "TENANT" };
 const APP_FOR_ROLE: Record<Role, string> = { OWNER: "owner", TENANT: "tenant" };
+const OTHER_ROLE: Record<Role, Role> = { OWNER: "TENANT", TENANT: "OWNER" };
+const article = (word: string) => (/^[aeiou]/.test(word) ? "an" : "a");
 /** A rotated token presented again within this window is treated as a benign race (two tabs), not theft. */
 const REUSE_GRACE_MS = 10_000;
 
@@ -37,20 +40,28 @@ async function issueTokens(user: User, app: AppName, familyId: string, userAgent
 }
 
 export async function register(input: RegisterInput, app: AppName, userAgent?: string) {
-  if (!APP_ROLES[app].includes(input.role)) {
+  if (ROLE_FOR_APP[app] !== input.role) {
     throw forbidden(`Use the ${APP_FOR_ROLE[input.role]} app to create this account`);
   }
-  const existing = await prisma.user.findUnique({ where: { email: input.email } });
-  if (existing) throw conflict("An account with this email already exists");
-  const user = await prisma.user.create({
-    data: {
-      name: input.name,
-      email: input.email,
-      phone: input.phone,
-      role: input.role,
-      passwordHash: await bcrypt.hash(input.password, 12),
-    },
-  });
+  const taken = () => conflict(`You already have ${article(app)} ${app} account with this email. Sign in instead.`);
+  const existing = await prisma.user.findUnique({ where: { email_role: { email: input.email, role: input.role } } });
+  if (existing) throw taken();
+  let user: User;
+  try {
+    user = await prisma.user.create({
+      data: {
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        role: input.role,
+        passwordHash: await bcrypt.hash(input.password, 12),
+      },
+    });
+  } catch (err) {
+    // Two sign-ups with the same email raced: the unique (email, role) index kept one.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") throw taken();
+    throw err;
+  }
   return issueTokens(user, app, crypto.randomUUID(), userAgent);
 }
 
@@ -58,14 +69,18 @@ export async function register(input: RegisterInput, app: AppName, userAgent?: s
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);
 
 export async function login(input: LoginInput, app: AppName, userAgent?: string) {
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
-  const ok = await bcrypt.compare(input.password, user?.passwordHash ?? DUMMY_HASH);
+  const role = ROLE_FOR_APP[app];
+  const user = await prisma.user.findUnique({ where: { email_role: { email: input.email, role } } });
+  // No account for this app's role: if the email and password belong to the person's other account, say so
+  // (as before email was unique per role). Either way exactly one bcrypt runs, so timing shows nothing.
+  const other = user ? null : await prisma.user.findUnique({ where: { email_role: { email: input.email, role: OTHER_ROLE[role] } } });
+  const ok = await bcrypt.compare(input.password, (user ?? other)?.passwordHash ?? DUMMY_HASH);
+  if (!user && other && ok) {
+    const has = APP_FOR_ROLE[other.role];
+    throw forbidden(`This email has ${article(has)} ${has} account, not ${article(app)} ${app} account. Create ${article(app)} ${app} account here, or sign in from the ${has} app.`);
+  }
   if (!user || !ok) throw unauthorized("Email or password is incorrect");
   if (!user.isActive) throw forbidden("This account is disabled");
-  if (!APP_ROLES[app].includes(user.role)) {
-    const role = user.role.toLowerCase();
-    throw forbidden(`This is ${/^[aeiou]/.test(role) ? "an" : "a"} ${role} account. Sign in from the ${APP_FOR_ROLE[user.role]} app.`);
-  }
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   return issueTokens(user, app, crypto.randomUUID(), userAgent);
 }

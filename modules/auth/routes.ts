@@ -164,9 +164,9 @@ export const FORGOT_PASSWORD_MESSAGE = "If an account uses this email, we've sen
  * shows whether the email has an account. The emailed link opens the app for the account's role.
  */
 authRouter.post("/password/forgot", forgotLimiter, async (req, res) => {
-  appOf(req);
+  const app = appOf(req);
   const { email } = parse(forgotPasswordSchema, req.body);
-  const job = password.requestPasswordReset(email, req.ip).catch((err) => logger.error({ err }, "Password reset request failed"));
+  const job = password.requestPasswordReset(email, app, req.ip).catch((err) => logger.error({ err }, "Password reset request failed"));
   // Tests wait for the work so they can check what was queued.
   if (config.NODE_ENV === "test") await job;
   res.status(202).json({ message: FORGOT_PASSWORD_MESSAGE });
