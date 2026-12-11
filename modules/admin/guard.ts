@@ -22,12 +22,12 @@ declare global {
 /**
  * Admin console routes need an admin token (never a user token). The admin row is re-read on every request,
  * so disabling an admin or changing their role takes effect immediately, not when their access token expires.
- * An admin signed in with a temporary password (mustChangePassword) gets PASSWORD_CHANGE_REQUIRED everywhere except
+ * An admin signed in with a temporary or first password from a super admin (mustChangePassword) gets PASSWORD_CHANGE_REQUIRED everywhere except
  * the few routes that use requireAdminSession (read own profile, change password).
  */
 export const requireAdmin = adminGuard(false);
 
-/** Like requireAdmin, but also lets in an admin who still has to replace a temporary password. */
+/** Like requireAdmin, but also lets in an admin who still has to replace a temporary or first password. */
 export const requireAdminSession = adminGuard(true);
 
 export const PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED";
@@ -45,7 +45,7 @@ function adminGuard(allowPasswordChange: boolean) {
     const a = await prisma.admin.findUnique({ where: { id: sub }, select: { id: true, name: true, role: true, isActive: true, mustChangePassword: true } });
     if (!a || !a.isActive) return next(unauthorized("Session expired"));
     if (a.mustChangePassword && !allowPasswordChange) {
-      return next(new HttpError(403, PASSWORD_CHANGE_REQUIRED, "Choose a new password to replace your temporary one before continuing."));
+      return next(new HttpError(403, PASSWORD_CHANGE_REQUIRED, "Choose your own password before continuing."));
     }
     req.admin = { id: a.id, name: a.name, role: a.role };
     next();

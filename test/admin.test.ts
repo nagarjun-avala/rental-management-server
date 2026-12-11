@@ -108,10 +108,53 @@ describe("admin team", () => {
     expect(dup.status).toBe(409);
     const login = await api().post("/admin/auth/login").set(ADMIN).send({ email: "neha@x.com", password: "a-long-password-1" });
     expect(login.status).toBe(200);
+    expect(login.body.admin.mustChangePassword).toBe(true);
     await api().patch(`/admin/team/${c.body.id}`).auth(boss.token, auth).send({ role: "TRUST_SAFETY" });
     const audit = await api().get(`/admin/audit?targetId=${c.body.id}`).auth(boss.token, auth);
     expect(audit.body.items.map((a: { action: string }) => a.action)).toEqual(["admin.role.change", "admin.create"]);
     expect(audit.body.items[0].reason).toBe("SUPPORT → TRUST_SAFETY");
+  });
+
+  it("a new admin has to choose their own password before doing anything else", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const auth = { type: "bearer" as const };
+    const c = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "first-password-1" });
+    expect(c.status).toBe(201);
+    expect(c.body.mustChangePassword).toBe(true);
+    const row = await prisma.admin.findUniqueOrThrow({ where: { id: c.body.id } });
+    expect(row.temporaryPasswordExpiresAt).toBeNull(); // the first password doesn't expire like a temporary one
+
+    const signin = await api().post("/admin/auth/login").set(ADMIN).send({ email: "neha@x.com", password: "first-password-1" });
+    expect(signin.status).toBe(200);
+    expect(signin.body.admin.mustChangePassword).toBe(true);
+    const t = signin.body.accessToken as string;
+    expect((await api().get("/admin/auth/me").auth(t, auth)).status).toBe(200);
+    const blocked = await api().get("/admin/users").auth(t, auth);
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+    const cookie = ([] as string[]).concat((signin.headers["set-cookie"] as unknown as string[]) ?? [])[0]!;
+    const changed = await api()
+      .post("/admin/auth/password")
+      .set(ADMIN)
+      .set("Cookie", cookie)
+      .auth(t, auth)
+      .send({ currentPassword: "first-password-1", newPassword: "nehas-own-password" });
+    expect(changed.status).toBe(204);
+    expect((await api().get("/admin/users").auth(t, auth)).status).toBe(200);
+    expect((await prisma.admin.findUniqueOrThrow({ where: { id: c.body.id } })).mustChangePassword).toBe(false);
+    const audit = await prisma.adminAuditLog.findMany({ where: { targetId: c.body.id }, orderBy: { createdAt: "asc" } });
+    expect(audit.map((a) => [a.action, a.note])).toEqual([
+      ["admin.create", null],
+      ["admin.password.change", "Replaced the first password"],
+    ]);
+  });
+
+  it("admins added outside the console (seeds) aren't forced to change their password", async () => {
+    const { token } = await makeAdmin("SUPER_ADMIN");
+    const me = await api().get("/admin/auth/me").auth(token, { type: "bearer" });
+    expect(me.body.admin.mustChangePassword).toBe(false);
+    expect((await api().get("/admin/users").auth(token, { type: "bearer" })).status).toBe(200);
   });
 
   it("can't change yourself, and always keeps one active super admin", async () => {
