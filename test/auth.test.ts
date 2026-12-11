@@ -43,10 +43,13 @@ describe("auth", () => {
     await signup("TENANT", { email: "t@example.com" });
     const wrong = await api().post("/auth/login").set(OWNER).send({ email: "t@example.com", password: "password123" });
     expect(wrong.status).toBe(403);
-    expect(wrong.body.error.message).toBe("This is a tenant account. Sign in from the tenant app.");
+    expect(wrong.body.error.message).toBe("This email has a tenant account, not an owner account. Create an owner account here, or sign in from the tenant app.");
     await signup("OWNER", { email: "o@example.com" });
     const wrongOwner = await api().post("/auth/login").set(TENANT).send({ email: "o@example.com", password: "password123" });
-    expect(wrongOwner.body.error.message).toBe("This is an owner account. Sign in from the owner app.");
+    expect(wrongOwner.body.error.message).toBe("This email has an owner account, not a tenant account. Create a tenant account here, or sign in from the owner app.");
+    // Wrong password for the other account: same answer as any wrong login, nothing about the other role.
+    const guess = await api().post("/auth/login").set(TENANT).send({ email: "o@example.com", password: "nope-nope" });
+    expect(guess.status).toBe(401);
     const ok = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "password123" });
     expect(ok.status).toBe(200);
     const bad = await api().post("/auth/login").set(TENANT).send({ email: "t@example.com", password: "nope-nope" });

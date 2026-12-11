@@ -80,8 +80,12 @@ describe("forgot password", () => {
 
   it("stores only a hash of the token, and links open the app for the account's role", async () => {
     const owner = await signup("OWNER");
-    // Asked from the tenant app, but it's an owner account: the link opens the owner app.
-    const { token, url } = await resetLink(owner.email, TENANT);
+    // Email is unique per role: the tenant app's form only resets tenant accounts.
+    const before = outbox.length;
+    expect((await forgot(owner.email, TENANT)).status).toBe(202);
+    await sendQueuedEmails();
+    expect(outbox.length).toBe(before);
+    const { token, url } = await resetLink(owner.email, OWNER);
     expect(url).toMatch(/^http:\/\/localhost:3001\/reset-password#token=/);
     const row = await prisma.passwordResetToken.findFirstOrThrow();
     expect(row.app).toBe("owner");

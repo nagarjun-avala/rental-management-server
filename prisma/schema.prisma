@@ -85,7 +85,9 @@ enum PhotoStatus {
 
 model User {
   id                String    @id @default(cuid())
-  email             String    @unique
+  /// Unique per role, not globally: one person can hold a tenant account and an owner account with the same email.
+  /// Each is a separate account (own password, KYC, HomeTrust score) and each app signs in to its own role.
+  email             String
   phone             String?
   name              String
   passwordHash      String
@@ -133,6 +135,7 @@ model User {
   trustConfidence Float?
   trustScoreAt    DateTime?
 
+  @@unique([email, role])
   @@index([role, trustScore])
   @@map("users")
 }

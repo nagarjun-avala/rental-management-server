@@ -30,7 +30,7 @@ const PASSWORD = "password123";
 
 async function user(email: string, name: string, role: Role) {
   return prisma.user.upsert({
-    where: { email },
+    where: { email_role: { email, role } },
     update: {},
     create: {
       email,
@@ -232,13 +232,13 @@ async function main() {
 async function seedPhase2() {
   if (await prisma.lease.count()) return;
   const owner = await prisma.user.findUniqueOrThrow({
-    where: { email: "owner@homeledger.dev" },
+    where: { email_role: { email: "owner@homeledger.dev", role: "OWNER" } },
   });
   const priya = await prisma.user.findUniqueOrThrow({
-    where: { email: "tenant@homeledger.dev" },
+    where: { email_role: { email: "tenant@homeledger.dev", role: "TENANT" } },
   });
   const asha = await prisma.user.findUnique({
-    where: { email: "asha@homeledger.dev" },
+    where: { email_role: { email: "asha@homeledger.dev", role: "TENANT" } },
   });
   if (!asha) return;
   await prisma.payoutAccount.upsert({
@@ -430,7 +430,7 @@ main().finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect()]
  */
 async function seedPhase3() {
   if (await prisma.ticket.count()) return;
-  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email_role: { email: "owner@homeledger.dev", role: "OWNER" } } });
   const leases = await prisma.lease.findMany({ where: { ownerId: owner.id, status: "ACTIVE" }, include: { tenant: true }, orderBy: { createdAt: "asc" } });
   if (!leases.length) return;
   await prisma.platformSettings.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
@@ -528,7 +528,7 @@ async function seedPhase3() {
  * Safe to run again (events are unique per source; the appeal is added once).
  */
 async function seedPhase4() {
-  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email_role: { email: "owner@homeledger.dev", role: "OWNER" } } });
   const live = await prisma.listing.findFirst({ where: { kind: "RENT", status: "ACTIVE", property: { ownerId: owner.id }, minScore: null }, orderBy: { createdAt: "asc" } });
   if (live && !(await prisma.listing.count({ where: { minScore: { not: null } } }))) await prisma.listing.update({ where: { id: live.id }, data: { minScore: 700 } });
   const r = await runScoreRefreshAll(new Date(), { history: true });
@@ -548,9 +548,9 @@ async function seedPhase4() {
 async function seedPhase5() {
   if (await prisma.kycDocument.count()) return;
   if ((process.env.STORAGE_DRIVER ?? "local") !== "local") return;
-  const owner = await prisma.user.findUniqueOrThrow({ where: { email: "owner@homeledger.dev" } });
-  const priya = await prisma.user.findUniqueOrThrow({ where: { email: "tenant@homeledger.dev" } });
-  const asha = await prisma.user.findUnique({ where: { email: "asha@homeledger.dev" } });
+  const owner = await prisma.user.findUniqueOrThrow({ where: { email_role: { email: "owner@homeledger.dev", role: "OWNER" } } });
+  const priya = await prisma.user.findUniqueOrThrow({ where: { email_role: { email: "tenant@homeledger.dev", role: "TENANT" } } });
+  const asha = await prisma.user.findUnique({ where: { email_role: { email: "asha@homeledger.dev", role: "TENANT" } } });
   const admin = await prisma.admin.findUniqueOrThrow({ where: { email: "trust@homeledger.dev" } });
   const H = 3_600_000;
   const now = Date.now();

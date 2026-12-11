@@ -100,6 +100,10 @@ adminUsersRouter.get("/:id", async (req, res) => {
         prisma.dispute.findMany({ where: { OR: [{ raisedById: id }, { againstId: id }] }, orderBy: { createdAt: "desc" }, take: 20 }),
       ])
     : [[], []];
+  const linkedAccount = await prisma.user.findUnique({
+    where: { email_role: { email: u.email, role: u.role === "OWNER" ? "TENANT" : "OWNER" } },
+    select: { id: true, role: true, name: true, isActive: true },
+  });
   const [tokens, enquiryCount, reportsFiled, properties, leases, history] = await Promise.all([
     prisma.refreshToken.findMany({
       where: { userId: id, revokedAt: null, expiresAt: { gt: now } },
@@ -150,6 +154,7 @@ adminUsersRouter.get("/:id", async (req, res) => {
     },
     enquiryCount,
     reportsFiled,
+    linkedAccount,
     properties: properties.map((p) => {
       const l = p.listings[0];
       return {

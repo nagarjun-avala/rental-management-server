@@ -64,12 +64,18 @@ async function loadAccount(a: Account) {
   return ad && { ...ad, role: "ADMIN" as const, app: "admin" as EmailChangeApp };
 }
 
-/** Owners and tenants share one table, admins have their own: an address must be free in the account's own table. */
+/**
+ * Admins have their own table. Owners and tenants share one, where email is unique per role: an owner may use the
+ * address of the same person's tenant account (and the other way round), but not another owner's.
+ */
 async function emailTaken(a: Account, email: string, tx: Prisma.TransactionClient | typeof prisma = prisma) {
-  const other =
-    a.kind === "user"
-      ? await tx.user.findUnique({ where: { email }, select: { id: true } })
-      : await tx.admin.findUnique({ where: { email }, select: { id: true } });
+  let other: { id: string } | null;
+  if (a.kind === "user") {
+    const me = await tx.user.findUnique({ where: { id: a.id }, select: { role: true } });
+    other = me && (await tx.user.findUnique({ where: { email_role: { email, role: me.role } }, select: { id: true } }));
+  } else {
+    other = await tx.admin.findUnique({ where: { email }, select: { id: true } });
+  }
   return Boolean(other && other.id !== a.id);
 }
 
