@@ -25,6 +25,23 @@ export interface UserDTO {
   createdAt: string;
 }
 
+/** An email change waiting for its confirmation link to be opened (GET /auth/email/change, /admin/auth/email/change). */
+export interface PendingEmailChangeDTO {
+  newEmail: string;
+  expiresAt: string;
+}
+
+export interface EmailChangeStatusDTO {
+  pending: PendingEmailChangeDTO | null;
+  /** False when the server has no email provider: email changes can't be confirmed, so the form is off. */
+  emailEnabled: boolean;
+}
+
+/** POST /auth/email/confirm and /admin/auth/email/confirm. */
+export interface EmailChangedDTO {
+  email: string;
+}
+
 export interface AuthResponse {
   accessToken: string;
   user: UserDTO;
@@ -205,7 +222,8 @@ export interface AuditEntryDTO {
   note: string | null;
   ip: string | null;
   createdAt: string;
-  admin: { id: string; name: string };
+  /** Null for self-service account changes an owner or tenant made themselves (user.email.change). */
+  admin: { id: string; name: string } | null;
 }
 
 export interface AdminStatsDTO {

@@ -1,7 +1,23 @@
 import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { config } from "../../config";
-import { APPS, APP_HEADER, changePasswordSchema, forgotPasswordSchema, loginSchema, registerSchema, resetPasswordSchema, type AppName } from "../../contracts";
+import {
+  APPS,
+  APP_HEADER,
+  changePasswordSchema,
+  confirmEmailChangeSchema,
+  emailChangeSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  registerSchema,
+  resetPasswordSchema,
+  updateProfileSchema,
+  type AppName,
+  type EmailChangeStatusDTO,
+  type EmailChangedDTO,
+} from "../../contracts";
+import { emailEnabled } from "../../lib/mailer";
+import { invalidateListings } from "../listings/cache";
 import { logger } from "../../lib/logger";
 import { badRequest, notFound } from "../../lib/errors";
 import { parse } from "../../lib/http";
@@ -9,6 +25,7 @@ import { prisma } from "../../lib/prisma";
 import { authUser, requireAuth } from "../../middleware/auth";
 import * as auth from "./service";
 import * as password from "./password";
+import * as emailChange from "./email-change";
 
 export const authRouter = Router();
 
@@ -91,6 +108,52 @@ authRouter.get("/me", requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: authUser(req).sub } });
   if (!user) throw notFound("User");
   res.json({ user: auth.toUserDTO(user) });
+});
+
+// ---------- Profile (Settings → Profile) ----------
+/** Name and phone. Email changes need a confirmed link: /email/change below. */
+authRouter.patch("/me", requireAuth, async (req, res) => {
+  const input = parse(updateProfileSchema, req.body);
+  const id = authUser(req).sub;
+  const before = await prisma.user.findUnique({ where: { id }, select: { name: true, isActive: true } });
+  if (!before || !before.isActive) throw notFound("User");
+  const user = await prisma.user.update({
+    where: { id },
+    data: { ...(input.name !== undefined ? { name: input.name } : {}), ...(input.phone !== undefined ? { phone: input.phone } : {}) },
+  });
+  // Listing pages and search cards show the owner's name.
+  if (user.role === "OWNER" && user.name !== before.name) await invalidateListings();
+  req.log.info({ fields: Object.keys(input).filter((k) => input[k as keyof typeof input] !== undefined) }, "Profile updated");
+  res.json({ user: auth.toUserDTO(user) });
+});
+
+authRouter.get("/email/change", requireAuth, async (req, res) => {
+  const body: EmailChangeStatusDTO = { pending: await emailChange.pendingEmailChange({ kind: "user", id: authUser(req).sub }), emailEnabled: emailEnabled() };
+  res.json(body);
+});
+
+/** Emails a confirmation link to the new address. The email changes only when that link is opened. */
+authRouter.post("/email/change", limiter, requireAuth, async (req, res) => {
+  const app = appOf(req);
+  const claims = authUser(req);
+  if (claims.app !== app) throw badRequest(`Missing or invalid ${APP_HEADER} header`);
+  const input = parse(emailChangeSchema, req.body);
+  const pending = await emailChange.requestEmailChange({ kind: "user", id: claims.sub }, input, req.ip);
+  res.status(202).json({ pending, emailEnabled: true } satisfies EmailChangeStatusDTO);
+});
+
+authRouter.delete("/email/change", requireAuth, async (req, res) => {
+  await emailChange.cancelEmailChange({ kind: "user", id: authUser(req).sub });
+  res.status(204).end();
+});
+
+/** From the emailed link. Needs no session: the link may be opened on another device. */
+authRouter.post("/email/confirm", limiter, async (req, res) => {
+  const app = appOf(req);
+  const { token } = parse(confirmEmailChangeSchema, req.body);
+  const done = await emailChange.confirmEmailChange(token, app, req.ip);
+  req.log.info({ userId: done.account.id }, "Email changed");
+  res.json({ email: done.newEmail } satisfies EmailChangedDTO);
 });
 
 // ---------- Passwords ----------

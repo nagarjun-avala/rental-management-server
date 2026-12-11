@@ -70,6 +70,39 @@ export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 /** Minutes a password reset link stays valid. */
 export const PASSWORD_RESET_TTL_MINUTES = 30;
 
+// ---------- Profile (Settings → Profile) ----------
+const profileName = z.string().trim().min(2, "At least 2 characters").max(80, "At most 80 characters");
+const newEmail = z.string().trim().toLowerCase().email("Enter a valid email address").max(254);
+
+/** PATCH /auth/me. Send only what changes; phone null (or "") removes it. Email changes go through /auth/email/change. */
+export const updateProfileSchema = z
+  .object({
+    name: profileName.optional(),
+    phone: z
+      .union([indianPhone, z.literal(""), z.null()])
+      .optional()
+      .transform((v) => (v === "" ? null : v)),
+  })
+  .refine((v) => v.name !== undefined || v.phone !== undefined, "Change your name or phone number");
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+/**
+ * POST /auth/email/change and /admin/auth/email/change. Emails a confirmation link to the new address; the email
+ * only changes once that link is opened. Needs the current password.
+ */
+export const emailChangeSchema = z.object({
+  newEmail,
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+});
+export type EmailChangeInput = z.infer<typeof emailChangeSchema>;
+
+/** POST /auth/email/confirm and /admin/auth/email/confirm, with the token from the emailed link's #fragment. */
+export const confirmEmailChangeSchema = z.object({ token: z.string().min(20).max(200) });
+export type ConfirmEmailChangeInput = z.infer<typeof confirmEmailChangeSchema>;
+
+/** Minutes an email change confirmation link stays valid (same as a reset link). */
+export const EMAIL_CHANGE_TTL_MINUTES = PASSWORD_RESET_TTL_MINUTES;
+
 // ---------- Properties ----------
 export const propertyInputSchema = z.object({
   title: z.string().trim().min(3).max(120),
@@ -351,3 +384,7 @@ export const adminChangePasswordSchema = z.object({
   newPassword: adminPasswordRule,
 });
 export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;
+
+/** PATCH /admin/auth/me: an admin changes their own name. Email changes go through /admin/auth/email/change. */
+export const adminUpdateProfileSchema = z.object({ name: profileName });
+export type AdminUpdateProfileInput = z.infer<typeof adminUpdateProfileSchema>;
