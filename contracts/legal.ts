@@ -61,3 +61,42 @@ export interface ConsentStatusDTO {
   /** Every consent the user gave, newest first. */
   records: ConsentRecordDTO[];
 }
+
+// ---------- Your data: download, withdraw consent and close the account (Settings → Privacy) ----------
+
+/** POST /auth/me/close: withdraw every consent, close the account and erase personal data. */
+export const closeAccountSchema = z.object({
+  password: z.string().min(1, "Enter your password").max(128),
+  confirm: z.literal("DELETE", { error: "Type DELETE to confirm" }),
+});
+export type CloseAccountInput = z.infer<typeof closeAccountSchema>;
+
+export interface ClosureBlockerDTO {
+  kind: "LEASE" | "INVOICE" | "PAYMENT" | "DISPUTE" | "DEPOSIT" | "REPAIR_BILL";
+  label: string;
+  /** App path where the user can settle it. */
+  link: string;
+}
+
+/** GET /auth/me/close: whether the account can be closed now, and what happens to the data. */
+export interface AccountClosureCheckDTO {
+  canClose: boolean;
+  /** Open items that have to be settled first. */
+  blockers: ClosureBlockerDTO[];
+}
+
+/** What closing an account erases and what is kept (shown on Settings → Privacy, matches the Privacy notice). */
+export const ACCOUNT_CLOSURE_ERASES = [
+  "Your name, email address, phone number and password, replaced with \"Deleted user\"",
+  "Your verification documents and their numbers (PAN, last 4 digits, income), and your references",
+  "Your UPI ID, saved searches, notifications and email preferences",
+  "Your enquiry messages and any score you are sharing",
+  "Your live listings (owners), which are taken down",
+] as const;
+export const ACCOUNT_CLOSURE_KEEPS = [
+  "Leases, rent invoices, payments and their proofs, deposit settlements and the rent ledger, linked to \"Deleted user\": the other party needs them and tax and accounting law may require them",
+  "Repair tickets, repair bills and dispute decisions on those leases, for the same reason",
+  "Ratings and comments you gave, shown with your name removed",
+  "HomeTrust score events, which can't be edited, and the record of your consents and their withdrawal",
+  "Security and audit logs",
+] as const;

@@ -213,6 +213,7 @@ adminUsersRouter.post("/:id/active", requirePermission("users.disable"), async (
   const input = parse(adminSetActiveSchema, req.body);
   const target = await prisma.user.findUnique({ where: { id } });
   if (!target) throw notFound("User");
+  if (target.closedAt) throw conflict("This account was closed by its owner and its personal data erased. It can't be re-enabled; they can sign up again.");
   if (target.isActive === input.isActive) throw conflict(input.isActive ? "This account is already active" : "This account is already disabled");
 
   await prisma.$transaction(async (tx) => {
