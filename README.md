@@ -34,7 +34,7 @@ Check it: `curl localhost:4000/health` returns `{"ok":true}`.
 
 The schema is synced with `prisma db push` (there is no `prisma/migrations`). `db push` can't create partial unique indexes, CHECK constraints or triggers, so those live in `prisma/safeguards.sql` and must be applied after every push. See [Database safeguards](#database-safeguards).
 
-Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev`.
+Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), `manoj@homeledger.dev` (tenant), `kavya@homeledger.dev` (one email with both a tenant account and an owner account: sign in to each app separately), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev` (two-factor off). The seed never sends email, whatever `EMAIL_DRIVER` is set to.
 
 ## Scripts
 
