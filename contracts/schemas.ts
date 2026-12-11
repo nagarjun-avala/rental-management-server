@@ -388,3 +388,35 @@ export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>
 /** PATCH /admin/auth/me: an admin changes their own name. Email changes go through /admin/auth/email/change. */
 export const adminUpdateProfileSchema = z.object({ name: profileName });
 export type AdminUpdateProfileInput = z.infer<typeof adminUpdateProfileSchema>;
+
+// ---------- Admin two-factor sign-in and temporary passwords ----------
+/** How many one-time recovery codes an admin gets when turning on 2FA (or making new ones). */
+export const TWO_FACTOR_RECOVERY_CODE_COUNT = 10;
+/** A temporary password set by a super admin works for this long, and only to choose a new password. */
+export const TEMPORARY_PASSWORD_TTL_HOURS = 72;
+/** The second sign-in step must be finished within this many minutes of the password step. */
+export const TWO_FACTOR_CHALLENGE_TTL_MINUTES = 5;
+
+const totpCode = z.string().trim().regex(/^\d{3}\s?\d{3}$/, "Enter the 6-digit code from your authenticator app");
+const recoveryCode = z.string().trim().min(8, "Enter one of your recovery codes").max(20, "Enter one of your recovery codes");
+
+/** POST /admin/auth/login/2fa: the second step, with a code from the app or one recovery code. */
+export const adminLoginTwoFactorSchema = z
+  .object({ challengeToken: z.string().min(10).max(2000), code: totpCode.optional(), recoveryCode: recoveryCode.optional() })
+  .refine((v) => Boolean(v.code) !== Boolean(v.recoveryCode), "Enter a code from your authenticator app or a recovery code");
+export type AdminLoginTwoFactorInput = z.infer<typeof adminLoginTwoFactorSchema>;
+
+/** POST /admin/auth/2fa/enable and /admin/auth/2fa/recovery-codes: a current code from the app. */
+export const adminTwoFactorCodeSchema = z.object({ code: totpCode });
+export type AdminTwoFactorCodeInput = z.infer<typeof adminTwoFactorCodeSchema>;
+
+/** POST /admin/auth/2fa/disable: the password plus a code from the app (or a recovery code). */
+export const adminTwoFactorDisableSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password").max(128),
+  code: z.string().trim().min(6, "Enter a code from your authenticator app or a recovery code").max(20),
+});
+export type AdminTwoFactorDisableInput = z.infer<typeof adminTwoFactorDisableSchema>;
+
+/** POST /admin/team/:id/temporary-password and /admin/team/:id/2fa/reset (super admins). */
+export const adminTeamSecuritySchema = z.object({ note });
+export type AdminTeamSecurityInput = z.infer<typeof adminTeamSecuritySchema>;

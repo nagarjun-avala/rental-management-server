@@ -56,6 +56,12 @@ const envSchema = z.object({
    * (DigiLocker, Aadhaar offline e-KYC, PAN verification API) plugs in behind modules/kyc/provider.ts later.
    */
   KYC_PROVIDER: z.enum(["manual"]).default("manual"),
+  /**
+   * Encrypts admins' two-factor (authenticator app) secrets in the database. Optional: when empty, a key is derived
+   * from JWT_ACCESS_SECRET. Set it (32+ characters) so rotating JWT_ACCESS_SECRET doesn't switch off everyone's 2FA.
+   * Changing this key later switches off 2FA for every admin (they set it up again).
+   */
+  ADMIN_2FA_ENCRYPTION_KEY: z.string().min(32, "ADMIN_2FA_ENCRYPTION_KEY must be at least 32 characters").optional().or(z.literal("").transform(() => undefined)),
   /** Admin console address, for links in admins' account emails (email change confirmation). */
   ADMIN_APP_URL: z.string().url().default("http://localhost:3002"),
   /** Owner app address, for links in owners' emails. */

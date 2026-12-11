@@ -67,3 +67,24 @@ export function verifyAdminToken(token: string): AdminClaims {
     adminRole: payload.adminRole as AdminRole,
   };
 }
+
+// ---------- Admin two-factor sign-in: the short-lived ticket between the password step and the code step ----------
+const ADMIN_2FA_AUDIENCE = "homeledger-admin-2fa";
+
+/** `pw` ties the ticket to the current password, so changing the password voids tickets already handed out. */
+export function signAdminTwoFactorChallenge(adminId: string, passwordHash: string, ttlSeconds: number): string {
+  return jwt.sign({ typ: "admin-2fa", pw: passwordFingerprint(passwordHash) }, config.JWT_ACCESS_SECRET, {
+    subject: adminId,
+    expiresIn: ttlSeconds,
+    issuer: "homeledger",
+    audience: ADMIN_2FA_AUDIENCE,
+  });
+}
+
+export function verifyAdminTwoFactorChallenge(token: string): { sub: string; pw: string } {
+  const payload = jwt.verify(token, config.JWT_ACCESS_SECRET, { issuer: "homeledger", audience: ADMIN_2FA_AUDIENCE });
+  if (typeof payload === "string" || payload.typ !== "admin-2fa" || !payload.sub || typeof payload.pw !== "string") throw new Error("Not a 2FA ticket");
+  return { sub: payload.sub, pw: payload.pw };
+}
+
+export const passwordFingerprint = (passwordHash: string) => crypto.createHash("sha256").update(`pw:${passwordHash}`).digest("base64url").slice(0, 16);

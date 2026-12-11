@@ -1,12 +1,20 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
-import { adminCreateSchema, adminUpdateSchema } from "../../contracts";
+import {
+  TEMPORARY_PASSWORD_TTL_HOURS,
+  adminCreateSchema,
+  adminTeamSecuritySchema,
+  adminUpdateSchema,
+  type AdminTemporaryPasswordDTO,
+} from "../../contracts";
 import { conflict, forbidden, notFound } from "../../lib/errors";
+import { newTemporaryPassword } from "../../lib/totp";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { recordAudit } from "./audit";
 import { adminDTO } from "./auth";
 import { currentAdmin } from "./guard";
+import { TWO_FACTOR_OFF, queueSecurityNotice, sendSecurityNotices } from "./two-factor";
 
 /** Admin team management. Mounted behind requirePermission("admins.manage") (super admins only). */
 export const adminTeamRouter = Router();
@@ -55,4 +63,55 @@ adminTeamRouter.patch("/:id", async (req, res) => {
     throw e;
   }
   res.json(adminDTO(await prisma.admin.findUniqueOrThrow({ where: { id } })));
+});
+
+/**
+ * Sets a temporary password for another admin (they forgot theirs). The server makes it up and returns it once; the
+ * super admin passes it on. It works for TEMPORARY_PASSWORD_TTL_HOURS and only to choose a new password: until they do,
+ * every other admin route answers PASSWORD_CHANGE_REQUIRED. The admin is signed out everywhere and gets an email
+ * (without the password). Two-factor sign-in stays on if it was on.
+ */
+adminTeamRouter.post("/:id/temporary-password", async (req, res) => {
+  const id = param(req, "id");
+  const { note } = parse(adminTeamSecuritySchema, req.body ?? {});
+  if (id === currentAdmin(req).id) throw forbidden("Change your own password from My account.");
+  const target = await prisma.admin.findUnique({ where: { id } });
+  if (!target) throw notFound("Admin");
+  const temporaryPassword = newTemporaryPassword();
+  const expiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_HOURS * 3_600_000);
+  const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+  const updated = await prisma.$transaction(async (tx) => {
+    const a = await tx.admin.update({ where: { id }, data: { passwordHash, mustChangePassword: true, temporaryPasswordExpiresAt: expiresAt } });
+    await tx.adminSession.updateMany({ where: { adminId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+    const entry = await recordAudit(tx, req, { action: "admin.password.temporary", targetType: "admin", targetId: id, targetLabel: `${target.name} · ${target.email}`, note });
+    await queueSecurityNotice(tx, entry.id, id);
+    return a;
+  });
+  sendSecurityNotices();
+  const body: AdminTemporaryPasswordDTO = { temporaryPassword, expiresAt: expiresAt.toISOString(), admin: adminDTO(updated) };
+  res.setHeader("Cache-Control", "no-store");
+  res.json(body);
+});
+
+/**
+ * Resets another admin's two-factor sign-in (lost phone and recovery codes). They're signed out everywhere, sign in
+ * with just their password, and can set 2FA up again from My account. Audited, and the admin gets an email.
+ */
+adminTeamRouter.post("/:id/2fa/reset", async (req, res) => {
+  const id = param(req, "id");
+  const { note } = parse(adminTeamSecuritySchema, req.body ?? {});
+  if (id === currentAdmin(req).id) throw forbidden("Manage your own two-factor sign-in from My account.");
+  const target = await prisma.admin.findUnique({ where: { id } });
+  if (!target) throw notFound("Admin");
+  if (!target.totpEnabledAt && !target.totpPendingSecret) throw conflict("Two-factor sign-in is already off for this admin");
+  const updated = await prisma.$transaction(async (tx) => {
+    const a = await tx.admin.update({ where: { id }, data: TWO_FACTOR_OFF });
+    await tx.adminRecoveryCode.deleteMany({ where: { adminId: id } });
+    await tx.adminSession.updateMany({ where: { adminId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+    const entry = await recordAudit(tx, req, { action: "admin.2fa.reset", targetType: "admin", targetId: id, targetLabel: `${target.name} · ${target.email}`, note });
+    await queueSecurityNotice(tx, entry.id, id);
+    return a;
+  });
+  sendSecurityNotices();
+  res.json(adminDTO(updated));
 });
