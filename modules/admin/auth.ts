@@ -246,7 +246,7 @@ async function revokeOtherSessions(tx: Prisma.TransactionClient, req: Request, a
 
 /**
  * An admin changes their own password. Their other sessions are signed out; this one stays. Recorded in the audit log.
- * Also how an admin replaces a temporary password from a super admin (allowed while mustChangePassword is set).
+ * Also how an admin replaces a temporary or first password from a super admin (allowed while mustChangePassword is set).
  */
 adminAuthRouter.post("/password", limiter, requireAdminSession, async (req, res) => {
   checkHeader(req);
@@ -271,7 +271,7 @@ adminAuthRouter.post("/password", limiter, requireAdminSession, async (req, res)
       targetType: "admin",
       targetId: admin.id,
       targetLabel: admin.name,
-      note: admin.mustChangePassword ? "Replaced a temporary password" : null,
+      note: !admin.mustChangePassword ? null : admin.temporaryPasswordExpiresAt ? "Replaced a temporary password" : "Replaced the first password",
     });
   });
   res.status(204).end();

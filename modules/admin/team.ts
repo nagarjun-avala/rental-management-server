@@ -24,13 +24,17 @@ adminTeamRouter.get("/", async (_req, res) => {
   res.json({ items: rows.map(adminDTO) });
 });
 
+/**
+ * Adds an admin. The super admin picks the first password and passes it on, so the new admin has to choose their own
+ * before they can do anything else (mustChangePassword, same as a temporary password but without the 72-hour expiry).
+ */
 adminTeamRouter.post("/", async (req, res) => {
   const input = parse(adminCreateSchema, req.body);
   if (await prisma.admin.findUnique({ where: { email: input.email } })) throw conflict("An admin with this email already exists");
   const me = currentAdmin(req);
   const a = await prisma.$transaction(async (tx) => {
     const created = await tx.admin.create({
-      data: { name: input.name, email: input.email, role: input.role, passwordHash: await bcrypt.hash(input.password, 12), createdById: me.id },
+      data: { name: input.name, email: input.email, role: input.role, passwordHash: await bcrypt.hash(input.password, 12), mustChangePassword: true, createdById: me.id },
     });
     await recordAudit(tx, req, { action: "admin.create", targetType: "admin", targetId: created.id, targetLabel: `${created.name} · ${created.email}`, reason: created.role });
     return created;
