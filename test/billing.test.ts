@@ -45,12 +45,15 @@ async function activeLease(over: Record<string, unknown> = {}, acceptedDaysAgo =
 const linkPayout = (token: string) =>
   api().put("/payout-account").auth(token, { type: "bearer" }).send({ beneficiaryName: "Meera Iyer", accountNumber: "123456789012", confirmAccountNumber: "123456789012", ifsc: "hdfc0001234" });
 
+/** A file that starts with the PNG signature, so the server's type check accepts it. */
+const pngFile = (text: string) => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(text)]);
+
 /** Uploads a payment proof through the local storage driver; returns its key. */
 async function uploadProof(token: string, invoiceId: string, text = `receipt-${Math.random()}`) {
-  const up = await api().post(`/invoices/${invoiceId}/proof-upload-url`).auth(token, { type: "bearer" }).send({ contentType: "image/png", sizeBytes: text.length });
+  const up = await api().post(`/invoices/${invoiceId}/proof-upload-url`).auth(token, { type: "bearer" }).send({ contentType: "image/png", sizeBytes: pngFile(text).length });
   expect(up.status).toBe(201);
   const u = new URL(up.body.upload.url);
-  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/png").send(Buffer.from(text))).status).toBe(200);
+  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/png").send(pngFile(text))).status).toBe(200);
   return up.body.key as string;
 }
 
