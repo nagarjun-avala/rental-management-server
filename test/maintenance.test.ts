@@ -40,12 +40,15 @@ async function lease(opts: { start?: string; end?: string; rentPaise?: number; d
   return { owner, tenant, lease: acc.body as { id: string } };
 }
 
+/** A file that starts with the JPEG signature, so the server's type check accepts it. */
+const jpegFile = (text: string) => Buffer.concat([Buffer.from("ffd8ffe0", "hex"), Buffer.from(text)]);
+
 /** Uploads a bill through the local storage driver and logs it. */
 async function logRepair(tenant: Tok, leaseId: string, amountPaise: number, fileText = `bill-${Math.random()}`, extra: Record<string, unknown> = {}) {
-  const up = await api().post("/expenses/bill-upload-url").set(auth(tenant)).send({ leaseId, contentType: "image/jpeg", sizeBytes: fileText.length });
+  const up = await api().post("/expenses/bill-upload-url").set(auth(tenant)).send({ leaseId, contentType: "image/jpeg", sizeBytes: jpegFile(fileText).length });
   expect(up.status).toBe(201);
   const u = new URL(up.body.upload.url);
-  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/jpeg").send(Buffer.from(fileText))).status).toBe(200);
+  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/jpeg").send(jpegFile(fileText))).status).toBe(200);
   return api().post("/expenses").set(auth(tenant)).send({ leaseId, description: "Geyser thermostat replaced", vendorName: "Ravi Electricals", paidOn: istDay(0), amountPaise, billKey: up.body.key, ...extra });
 }
 

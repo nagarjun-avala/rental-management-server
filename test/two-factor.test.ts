@@ -228,7 +228,7 @@ describe("super admin: reset another admin's two-factor", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const { token, admin, cookie } = await makeAdmin("SUPPORT");
     await enable2fa(token, cookie);
-    const reset = (as: string, id: string) => api().post(`/admin/team/${id}/2fa/reset`).auth(as, { type: "bearer" }).send({ note: "Lost phone" });
+    const reset = (as: string, id: string) => api().post(`/admin/team/${id}/2fa/reset`).auth(as, { type: "bearer" }).send({ currentPassword: "password123", note: "Lost phone" });
 
     expect((await reset(token, admin.id)).status).toBe(403);
     expect((await reset(boss.token, boss.admin.id)).status).toBe(403);
@@ -254,7 +254,7 @@ describe("super admin: temporary password", () => {
   it("returns a password once, signs the admin out, forces a new password before anything else", async () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const { admin, cookie } = await makeAdmin("TRUST_SAFETY");
-    const set = await api().post(`/admin/team/${admin.id}/temporary-password`).auth(boss.token, { type: "bearer" }).send({});
+    const set = await api().post(`/admin/team/${admin.id}/temporary-password`).auth(boss.token, { type: "bearer" }).send({ currentPassword: "password123" });
     expect(set.status).toBe(200);
     const temp = set.body.temporaryPassword as string;
     expect(temp).toMatch(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
@@ -303,7 +303,7 @@ describe("super admin: temporary password", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const support = await makeAdmin("SUPPORT");
     const { secret } = await enable2fa(support.token);
-    const tp = (as: string, id: string) => api().post(`/admin/team/${id}/temporary-password`).auth(as, { type: "bearer" }).send({});
+    const tp = (as: string, id: string) => api().post(`/admin/team/${id}/temporary-password`).auth(as, { type: "bearer" }).send({ currentPassword: "password123" });
     expect((await tp(support.token, boss.admin.id)).status).toBe(403);
     expect((await tp(boss.token, boss.admin.id)).status).toBe(403);
 
@@ -318,5 +318,16 @@ describe("super admin: temporary password", () => {
     const late = await login(support.admin.email, temp);
     expect(late.status).toBe(401);
     expect(late.body.error.code).toBe("TEMPORARY_PASSWORD_EXPIRED");
+  });
+});
+
+describe("admin two-factor lock under parallel guesses", () => {
+  it("locks after the limit even when wrong codes arrive at the same time", async () => {
+    const { admin } = await makeAdmin();
+    await prisma.admin.update({ where: { id: admin.id }, data: { totpEnabledAt: new Date(), totpSecret: encryptSecret(base32Encode(Buffer.alloc(20, 7))) } });
+    const t = (await login(admin.email)).body.challengeToken as string;
+    await Promise.all(Array.from({ length: TWO_FACTOR_MAX_FAILURES + 2 }, () => login2fa(t, { code: "000000" })));
+    const row = await prisma.admin.findUniqueOrThrow({ where: { id: admin.id } });
+    expect(row.twoFactorLockedUntil && row.twoFactorLockedUntil > new Date()).toBe(true);
   });
 });

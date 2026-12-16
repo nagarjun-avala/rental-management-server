@@ -31,7 +31,9 @@ import { addMonths, istToday, monthStart, ym } from "../../lib/dates";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
+import { isOwnKey, readUpload, PROOF_MAX_BYTES } from "../../lib/uploads";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { convenienceFee, gateway, mockCheckout } from "./gateway";
 import { confirmOffline, markFailed, voidInvoice } from "./service";
@@ -218,7 +220,7 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
 });
 
 /** Presigned upload for a payment proof (UPI receipt screenshot, bank slip). Private storage, scoped to the lease. */
-invoicesRouter.post("/:id/proof-upload-url", async (req, res) => {
+invoicesRouter.post("/:id/proof-upload-url", uploadLimiter, async (req, res) => {
   const { inv, isOwner, isTenant } = await loadInvoice(req);
   if (!isOwner && !isTenant) throw forbidden();
   const input = parse(proofUploadRequestSchema, req.body);
@@ -244,14 +246,13 @@ invoicesRouter.post("/:id/offline", async (req, res) => {
   }
   let proof: { proofKey: string; proofContentType: string; proofSha256: string } | null = null;
   if (input.proofKey) {
-    if (!input.proofKey.startsWith(`proofs/${inv.leaseId}/`)) throw badRequest("Upload the proof for this invoice first");
-    const file = await storage.read(input.proofKey);
-    if (!file) throw badRequest("Proof not found. Upload it before sending.");
+    if (!isOwnKey(input.proofKey, "proofs", inv.leaseId)) throw badRequest("Upload the proof for this invoice first");
+    const upload = await readUpload(input.proofKey, PROOF_MAX_BYTES);
+    if (!upload) throw badRequest("Proof not found. Upload it before sending.");
+    const { file, contentType: proofContentType } = upload;
     const sha = crypto.createHash("sha256").update(file).digest("hex");
     const dupe = await prisma.payment.findFirst({ where: { leaseId: inv.leaseId, proofSha256: sha, status: { in: ["PENDING_CONFIRMATION", "CONFIRMED"] } }, select: { id: true } });
     if (dupe) throw conflict("This receipt is already attached to another payment");
-    const ext = input.proofKey.split(".").pop();
-    const proofContentType = ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
     proof = { proofKey: input.proofKey, proofContentType, proofSha256: sha };
   }
   if (input.method === "UPI" && input.reference && UTR_RE.test(input.reference)) {

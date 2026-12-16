@@ -28,6 +28,13 @@ export interface Storage {
 
 const UPLOAD_TTL = 600;
 
+/** Keys under these prefixes are public (property photos). Every other key is private. */
+export const PUBLIC_PREFIXES = ["properties/"] as const;
+export const isPublicKey = (key: string) => PUBLIC_PREFIXES.some((p) => key.startsWith(p));
+
+/** Public files live in S3_PUBLIC_BUCKET when it is set; private files always live in S3_BUCKET. */
+export const bucketFor = (key: string) => (config.S3_PUBLIC_BUCKET && isPublicKey(key) ? config.S3_PUBLIC_BUCKET : config.S3_BUCKET);
+
 // ---------- S3-compatible (AWS S3, MinIO, Cloudflare R2) ----------
 class S3Storage implements Storage {
   private client = new S3Client({
@@ -41,23 +48,24 @@ class S3Storage implements Storage {
   });
 
   async createUploadUrl(key: string, contentType: string, sizeBytes: number): Promise<UploadTarget> {
-    const cmd = new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: key, ContentType: contentType, ContentLength: sizeBytes });
+    const cmd = new PutObjectCommand({ Bucket: bucketFor(key), Key: key, ContentType: contentType, ContentLength: sizeBytes });
     const url = await getSignedUrl(this.client, cmd, { expiresIn: UPLOAD_TTL });
     return { url, method: "PUT", headers: { "Content-Type": contentType }, expiresInSeconds: UPLOAD_TTL };
   }
 
   async publicUrl(key: string): Promise<string> {
-    if (config.S3_PUBLIC_BASE_URL) return `${config.S3_PUBLIC_BASE_URL.replace(/\/$/, "")}/${key}`;
-    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: 3600 });
+    // Only a public key (property photo) gets a permanent URL; anything else is presigned, whatever the caller asked.
+    if (config.S3_PUBLIC_BASE_URL && isPublicKey(key)) return `${config.S3_PUBLIC_BASE_URL.replace(/\/$/, "")}/${key}`;
+    return this.privateUrl(key, 3600);
   }
 
   async privateUrl(key: string, ttlSeconds = 3600): Promise<string> {
-    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }), { expiresIn: ttlSeconds });
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: bucketFor(key), Key: key }), { expiresIn: ttlSeconds });
   }
 
   async head(key: string): Promise<number | null> {
     try {
-      const r = await this.client.send(new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+      const r = await this.client.send(new HeadObjectCommand({ Bucket: bucketFor(key), Key: key }));
       return r.ContentLength ?? 0;
     } catch {
       return null;
@@ -65,12 +73,12 @@ class S3Storage implements Storage {
   }
 
   async remove(key: string): Promise<void> {
-    await this.client.send(new DeleteObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+    await this.client.send(new DeleteObjectCommand({ Bucket: bucketFor(key), Key: key }));
   }
 
   async read(key: string): Promise<Buffer | null> {
     try {
-      const r = await this.client.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: key }));
+      const r = await this.client.send(new GetObjectCommand({ Bucket: bucketFor(key), Key: key }));
       if (!r.Body) return null;
       return Buffer.from(await r.Body.transformToByteArray());
     } catch {
@@ -79,14 +87,14 @@ class S3Storage implements Storage {
   }
 
   async write(key: string, body: Buffer, contentType: string): Promise<void> {
-    await this.client.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: key, Body: body, ContentType: contentType }));
+    await this.client.send(new PutObjectCommand({ Bucket: bucketFor(key), Key: key, Body: body, ContentType: contentType }));
   }
 }
 
 // ---------- Local disk (development only) ----------
 // Mimics presigned URLs: PUT/GET /uploads/<key>?exp=..&sig=.. served by the uploads router.
 export function signLocal(method: string, key: string, exp: number): string {
-  return crypto.createHmac("sha256", config.JWT_ACCESS_SECRET).update(`${method}:${key}:${exp}`).digest("base64url");
+  return crypto.createHmac("sha256", config.LINK_SIGNING_KEY ?? config.JWT_ACCESS_SECRET).update(`${method}:${key}:${exp}`).digest("base64url");
 }
 
 export function localPath(key: string): string {

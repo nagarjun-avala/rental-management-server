@@ -28,7 +28,9 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
+import { checkUploadSize, PHOTO_MAX_BYTES } from "../../lib/uploads";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { leaseForParty, newKey, requireLiveLease, slaFor, ticketDto, ticketInclude, type TicketRow } from "./shared";
 
@@ -135,7 +137,7 @@ ticketsRouter.post("/", requireRole("TENANT"), async (req, res) => {
 });
 
 // ---------- Photos (either party, while the ticket is open) ----------
-ticketsRouter.post("/:id/photos/upload-url", async (req, res) => {
+ticketsRouter.post("/:id/photos/upload-url", uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const { t } = await load(me.sub, param(req, "id"));
   if (t.status === "CANCELLED" || t.status === "CONFIRMED") throw conflict("This ticket is closed");
@@ -152,7 +154,7 @@ ticketsRouter.post("/:id/photos/:photoId/confirm", async (req, res) => {
   const { t } = await load(me.sub, param(req, "id"));
   const photo = await prisma.ticketPhoto.findFirst({ where: { id: param(req, "photoId"), ticketId: t.id } });
   if (!photo) throw notFound("Photo");
-  const size = await storage.head(photo.storageKey);
+  const size = await checkUploadSize(photo.storageKey, PHOTO_MAX_BYTES);
   if (size == null) throw badRequest("Upload not found. Upload the file before confirming.");
   await prisma.ticketPhoto.update({ where: { id: photo.id }, data: { status: "READY", sizeBytes: size } });
   res.json(await ticketDto(await prisma.ticket.findUniqueOrThrow({ where: { id: t.id }, include: ticketInclude }), true));

@@ -6,6 +6,7 @@ import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPE
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { leaseCreateLimiter } from "../../lib/rate-limit";
 import { OWN_LISTING_MESSAGE, samePerson } from "../../lib/same-person";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { billLease, voidInvoicesAfter } from "../billing/service";
@@ -121,10 +122,10 @@ const startOfToday = () => {
 leasesRouter.get("/", async (req, res) => {
   const me = authUser(req);
   const { status } = parse(z.object({ status: z.enum(LEASE_STATUSES).optional() }), req.query);
-  const where: Prisma.LeaseWhereInput =
-    me.role === "OWNER" ? { ownerId: me.sub } : me.role === "TENANT" ? { tenantId: me.sub } : {};
+  // Fail closed: only an owner or a tenant has leases to list.
+  if (me.role !== "OWNER" && me.role !== "TENANT") throw forbidden();
   // Tenants never see drafts the owner has not sent yet.
-  if (me.role === "TENANT") where.NOT = { status: "DRAFT" };
+  const where: Prisma.LeaseWhereInput = me.role === "OWNER" ? { ownerId: me.sub } : { tenantId: me.sub, NOT: { status: "DRAFT" } };
   const rows = await prisma.lease.findMany({ where: { ...where, status }, include, orderBy: { createdAt: "desc" } });
   const platformBps = await platformCapBps(prisma);
   res.json({ items: rows.map((r) => dto(r, platformBps)) });
@@ -137,7 +138,7 @@ leasesRouter.get("/:id", async (req, res) => {
 });
 
 // ---------- Owner ----------
-leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
+leasesRouter.post("/", requireRole("OWNER"), leaseCreateLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(leaseInputSchema, req.body);
   const listing = await prisma.listing.findUnique({ where: { id: input.listingId }, include: { property: true } });

@@ -25,7 +25,9 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
+import { isOwnKey, readUpload, BILL_MAX_BYTES } from "../../lib/uploads";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { grantCredit, lockLease } from "./credit";
 import { openDispute } from "./disputes";
@@ -69,7 +71,7 @@ expensesRouter.get("/:id", async (req, res) => {
 });
 
 // ---------- Tenant ----------
-expensesRouter.post("/bill-upload-url", requireRole("TENANT"), async (req, res) => {
+expensesRouter.post("/bill-upload-url", requireRole("TENANT"), uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(billUploadRequestSchema, req.body);
   const { lease, isTenant } = await leaseForParty(me.sub, input.leaseId);
@@ -85,17 +87,16 @@ expensesRouter.post("/", requireRole("TENANT"), async (req, res) => {
   const { lease, isTenant } = await leaseForParty(me.sub, input.leaseId);
   if (!isTenant) throw forbidden();
   requireLiveLease(lease, "Logging a repair");
-  if (!input.billKey.startsWith(`bills/${lease.id}/`)) throw badRequest("Upload the bill for this lease first");
+  if (!isOwnKey(input.billKey, "bills", lease.id)) throw badRequest("Upload the bill for this lease first");
   if (input.paidOn > istToday()) throw badRequest("The payment date can't be in the future");
   if (input.ticketId) {
     const t = await prisma.ticket.findFirst({ where: { id: input.ticketId, leaseId: lease.id } });
     if (!t) throw badRequest("That ticket isn't on this lease");
   }
-  const file = await storage.read(input.billKey);
-  if (!file) throw badRequest("Bill not found. Upload it before sending.");
+  const upload = await readUpload(input.billKey, BILL_MAX_BYTES);
+  if (!upload) throw badRequest("Bill not found. Upload it before sending.");
+  const { file, contentType } = upload;
   const sha = crypto.createHash("sha256").update(file).digest("hex");
-  const ext = input.billKey.split(".").pop();
-  const contentType = ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
   const dupe = await prisma.repairExpense.findFirst({ where: { billSha256: sha, status: { not: "WITHDRAWN" } }, select: { seq: true } });
   if (dupe) throw conflict(`This bill was already sent as ${expenseNo(dupe.seq)}`);
   let e;

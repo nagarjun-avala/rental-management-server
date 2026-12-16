@@ -12,7 +12,7 @@
  */
 import crypto from "node:crypto";
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { limiter as rateLimit, uploadLimiter } from "../../lib/rate-limit";
 import { Prisma } from "../../generated/prisma/client";
 import {
   KYC_DOC_INFO,
@@ -32,6 +32,7 @@ import { logger } from "../../lib/logger";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { storage } from "../../lib/storage";
+import { isOwnKey, KYC_MAX_BYTES, readUpload } from "../../lib/uploads";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { newKey } from "../maintenance/shared";
 import { queueScoreRefresh } from "../scores/hooks";
@@ -65,7 +66,7 @@ kycRouter.get("/me", async (req, res) => {
   res.json(body);
 });
 
-kycRouter.post("/documents/upload-url", async (req, res) => {
+kycRouter.post("/documents/upload-url", uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(kycUploadRequestSchema, req.body);
   if (!docTypeAllowed(me.role, input.type)) throw badRequest(`${kycDocLabel(input.type)} isn't used for ${me.role.toLowerCase()}s`);
@@ -77,12 +78,11 @@ kycRouter.post("/documents", async (req, res) => {
   const me = authUser(req);
   const input = parse(kycDocumentInputSchema, req.body);
   if (!docTypeAllowed(me.role, input.type)) throw badRequest(`${kycDocLabel(input.type)} isn't used for ${me.role.toLowerCase()}s`);
-  if (!input.key.startsWith(`kyc/${me.sub}/`)) throw badRequest("Upload the file first");
-  const file = await storage.read(input.key);
-  if (!file) throw badRequest("File not found. Upload it before sending.");
+  if (!isOwnKey(input.key, "kyc", me.sub)) throw badRequest("Upload the file first");
+  const upload = await readUpload(input.key, KYC_MAX_BYTES);
+  if (!upload) throw badRequest("File not found. Upload it before sending.");
+  const { file, contentType } = upload;
   const hash = crypto.createHash("sha256").update(file).digest("hex");
-  const ext = input.key.split(".").pop();
-  const contentType = ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
 
   let propertyTitle: string | undefined;
   if (KYC_DOC_INFO[input.type].group === "OWNERSHIP" && input.propertyId) {
@@ -167,7 +167,7 @@ kycRouter.delete("/references/:id", requireRole("TENANT"), async (req, res) => {
 });
 
 // ---------- Public reference confirmation ----------
-const refLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+const refLimiter = rateLimit("references", { windowMs: 15 * 60_000, limit: 30 });
 referencesRouter.use(refLimiter);
 
 async function byToken(token: string) {

@@ -36,10 +36,10 @@ type Extracted = { monthlyIncomePaise?: number; employer?: string; propertyId?: 
 /**
  * PAN storage (Advaith, 2026-12-11): owners' full PAN is kept (it goes on tenants' HRA rent receipts); tenants'
  * PAN is never stored, only its last 4 characters (kyc_documents.last4) and a keyed hash, so admins can still see
- * "PAN already verified on another account". The hash key comes from JWT_ACCESS_SECRET: rotating that secret only
- * stops older documents matching new ones.
+ * "PAN already verified on another account". The hash key is PAN_HASH_KEY, or (when unset) JWT_ACCESS_SECRET:
+ * changing whichever is in use stops older documents matching new ones.
  */
-const panKey = () => crypto.createHash("sha256").update(`pan-hash:${config.JWT_ACCESS_SECRET}`).digest();
+const panKey = () => crypto.createHash("sha256").update(`pan-hash:${config.PAN_HASH_KEY ?? config.JWT_ACCESS_SECRET}`).digest();
 export const panHash = (pan: string) => crypto.createHmac("sha256", panKey()).update(pan.trim().toUpperCase()).digest("base64url");
 /** What a PAN document stores in `extracted`: the full PAN for owners only. */
 export const panFields = (role: "OWNER" | "TENANT", pan: string) => (role === "OWNER" ? { pan, panHash: panHash(pan) } : { panHash: panHash(pan) });

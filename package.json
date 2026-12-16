@@ -27,7 +27,9 @@
     "scores:backfill": "tsx --env-file=.env scripts/scores-backfill.ts",
     "scores:backfill:start": "node dist/scripts/scores-backfill.js",
     "admin:2fa:reset": "tsx --env-file=.env scripts/admin-reset-2fa.ts",
-    "admin:2fa:reset:start": "node dist/scripts/admin-reset-2fa.js"
+    "admin:2fa:reset:start": "node dist/scripts/admin-reset-2fa.js",
+    "storage:copy-photos": "tsx --env-file=.env scripts/copy-public-photos.ts",
+    "storage:copy-photos:start": "node dist/scripts/copy-public-photos.js"
   },
   "keywords": [],
   "author": "",

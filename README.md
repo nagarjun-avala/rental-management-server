@@ -50,11 +50,12 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run db:prepush:start` | Same, from the compiled build, for Render's start command |
 | `npm run db:safeguards` | Apply `prisma/safeguards.sql` (reads `.env` if present). Safe to run again |
 | `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
-| `npm run db:seed` | Load demo data |
+| `npm run db:seed` | Load demo data (known passwords, including a demo super admin). Refuses `NODE_ENV=production` and any non-local `DATABASE_URL`; set `ALLOW_DEMO_SEED=yes` to seed a throwaway remote database on purpose |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
 | `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
 | `npm run admin:2fa:reset -- <email>` | Break-glass: switch off an admin's two-factor sign-in from the shell (`admin:2fa:reset:start` from the build, e.g. Render shell). Audited and emailed |
+| `npm run storage:copy-photos` | One-off: copy property photos from `S3_BUCKET` to `S3_PUBLIC_BUCKET` (`storage:copy-photos:start` from the build). See [Storage buckets](#storage-buckets) |
 
 ## Environment
 
@@ -65,17 +66,19 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `NODE_ENV` | `development` | `development`, `test` or `production` |
 | `PORT` | `4000` | |
 | `DATABASE_URL` | (required) | e.g. `postgresql://homeledger:homeledger@localhost:5432/homeledger` |
-| `CORS_ORIGINS` | the three local app URLs | Comma separated browser origins |
-| `JWT_ACCESS_SECRET` | (required) | At least 32 characters |
+| `CORS_ORIGINS` | the three local app URLs (none in production) | Comma separated browser origins. The web apps call the API through their own `/api` rewrite, so they don't need an entry. In production only `https://host` origins are kept; `localhost`, plain `http` and `*` entries are ignored with a warning |
+| `JWT_ACCESS_SECRET` | (required) | At least 32 random characters (`openssl rand -base64 48`). In production the server refuses to start with the `.env.example` placeholder or another obviously weak value; the same applies to `ADMIN_2FA_ENCRYPTION_KEY`, `PAN_HASH_KEY` and `LINK_SIGNING_KEY` |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token life (15 min) |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token life |
 | `PUBLIC_API_URL` | `http://localhost:4000` | Used for local upload/download links |
+| `COOKIE_PATH_PREFIX` | `/api` | The path the browser apps reach this API under (their Next.js rewrite). Refresh cookies are scoped to `<prefix>/auth` and `<prefix>/admin/auth`. Set it to empty if a browser calls the API directly |
 | `STORAGE_DRIVER` | `local` | `local` (development only, refused in production) or `s3` |
 | `LOCAL_UPLOAD_DIR` | `.uploads` | Where the local driver writes |
 | `S3_BUCKET`, `S3_REGION` | `homeledger`, `ap-south-1` | |
 | `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | empty, `false` | Set for MinIO or R2 |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | empty | |
-| `S3_PUBLIC_BASE_URL` | empty | CDN or bucket URL; empty means presigned GET URLs |
+| `S3_PUBLIC_BASE_URL` | empty | Public URL of `S3_PUBLIC_BUCKET` (r2.dev or a custom domain). Only property photos get these links; every other file gets a short presigned link. Empty: photos get presigned links too |
+| `S3_PUBLIC_BUCKET` | empty | Bucket for property photos only (`properties/...`). Set it whenever `S3_PUBLIC_BASE_URL` is set, and keep `S3_BUCKET` private. See [Storage buckets](#storage-buckets) |
 | `PAYMENT_GATEWAY` | `mock` | `none` (no online checkout: tenants pay the owner's UPI ID or directly, attach a receipt, owner confirms), `mock` (development only, refused in production) or `razorpay` (needs Route) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | empty | Test or live keys from the Razorpay Dashboard. Required with `razorpay` |
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
@@ -84,6 +87,8 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
 | `ADMIN_2FA_ENCRYPTION_KEY` | derived from `JWT_ACCESS_SECRET` | Encrypts admins' two-factor secrets (32+ characters). Set it so rotating `JWT_ACCESS_SECRET` doesn't switch off everyone's 2FA. Changing it later switches off 2FA for every admin |
+| `PAN_HASH_KEY` | derived from `JWT_ACCESS_SECRET` | Keys the tenant PAN hash that spots one PAN on two accounts (32+ characters). Only hashes are stored, so set it once to the **current** `JWT_ACCESS_SECRET` value; after that `JWT_ACCESS_SECRET` can be rotated without losing matches |
+| `LINK_SIGNING_KEY` | derived from `JWT_ACCESS_SECRET` | Signs password-reset, email-change and unsubscribe links (32+ random characters). Changing it only expires links already sent |
 | `TENANT_APP_URL`, `OWNER_APP_URL`, `ADMIN_APP_URL` | `http://localhost:3000`, `http://localhost:3001`, `http://localhost:3002` | App addresses used for links in emails (admins only get account emails, e.g. email change) |
 | `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
 | `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |
@@ -100,6 +105,23 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CACHE_SCORE_TTL_SECONDS` | `60` | HomeTrust score reads. `0` turns this cache off |
 | `LOG_PRETTY` | on in development | Colored, readable lines in development (needs the `pino-pretty` devDependency). Set `false` to get raw JSON lines in development too. `NO_COLOR=1` keeps the readable format without colors |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
+
+
+## Storage buckets
+
+Use two buckets in production:
+
+- `S3_BUCKET` (private): KYC documents, payment proofs, repair bills, inspection and ticket photos, rental agreements and admin report CSVs. Turn **off** public access (in R2: the bucket, Settings, Public access: no r2.dev URL and no custom domain). The API hands out 5 to 60 minute presigned links.
+- `S3_PUBLIC_BUCKET` (public): property photos only, served at `S3_PUBLIC_BASE_URL`.
+
+Moving an existing single-bucket setup:
+
+1. Create the public bucket, turn on its public URL, and give it the same CORS rules as `S3_BUCKET` (browsers upload photos straight to it).
+2. Set `S3_PUBLIC_BUCKET` and point `S3_PUBLIC_BASE_URL` at the new bucket's URL. Update the frontends' allowed image hosts if the host changes.
+3. Deploy, then run `npm run storage:copy-photos:start` in the Render shell. It copies `properties/` objects into the public bucket (safe to repeat).
+4. Check a listing page shows its photos, then turn off public access on `S3_BUCKET`. An unsigned GET of any object there should now return 403.
+
+Agreements used to be stored at `agreements/<leaseId>.pdf`. They are now stored under a random key and the old file is replaced the next time someone downloads the agreement.
 
 ## Email notifications
 
@@ -130,14 +152,15 @@ Every in-app notification (the bell) can also go out by email. `lib/notify.ts` s
 - `POST /auth/password/reset {token, password}` sets the password, revokes every refresh session, voids other links, and sends an `account.password_changed` notice (in-app + email). The apps then send the user to sign in.
 - **Change** `POST /auth/password/change {currentPassword, newPassword}` (signed in): keeps the session of the refresh cookie sent with it, revokes the rest, voids reset links, sends the same notice.
 - **Admins** `POST /admin/auth/password {currentPassword, newPassword}` (12+ characters): keeps this session, revokes the admin's others, writes `admin.password.change` to the audit log. Also how an admin replaces a temporary password. No admin reset by email: a super admin sets a temporary password instead (below).
-- **Temporary password (super admins)** `POST /admin/team/:id/temporary-password {note?}`: the server makes up a password (`XXXX-XXXX-XXXX-XXXX`), returns it once (`Cache-Control: no-store`), signs the admin out everywhere and emails them a notice without the password. It works for 72 hours (`TEMPORARY_PASSWORD_TTL_HOURS`; then login answers `TEMPORARY_PASSWORD_EXPIRED`). Until they choose a new password (`POST /admin/auth/password`), every admin route except `GET /admin/auth/me` answers `403 PASSWORD_CHANGE_REQUIRED`. Audited as `admin.password.temporary`. Not on yourself. Two-factor sign-in stays on.
+- **Temporary password (super admins)** `POST /admin/team/:id/temporary-password {note?, currentPassword, code?}`: the server makes up a password (`XXXX-XXXX-XXXX-XXXX`), returns it once (`Cache-Control: no-store`), signs the admin out everywhere and emails them a notice without the password. It works for 72 hours (`TEMPORARY_PASSWORD_TTL_HOURS`; then login answers `TEMPORARY_PASSWORD_EXPIRED`). Until they choose a new password (`POST /admin/auth/password`), every admin route except `GET /admin/auth/me` answers `403 PASSWORD_CHANGE_REQUIRED`. Audited as `admin.password.temporary`. Not on yourself. Two-factor sign-in stays on.
 
 ## Admin two-factor sign-in
 
 Optional per admin (the console nudges admins without it). TOTP authenticator apps (SHA-1, 6 digits, 30 s; `lib/totp.ts`), logic in `modules/admin/two-factor.ts`.
 - **Setup** (My account): `POST /admin/auth/2fa/setup` returns `{secret, otpauthUrl, qrSvg}` and keeps the secret pending for 15 minutes; `POST /admin/auth/2fa/enable {code}` turns it on, returns 10 one-time recovery codes (only SHA-256 hashes stored, table `admin_recovery_codes`) and signs out the admin's other sessions. `GET /admin/auth/2fa` is the status, `POST /2fa/recovery-codes {code}` makes new codes, `POST /2fa/disable {currentPassword, code}` (code or recovery code) turns it off. Secrets are AES-256-GCM encrypted in `admins.totpSecret`.
 - **Sign-in**: with 2FA on, `POST /admin/auth/login` answers `{twoFactorRequired, challengeToken, expiresAt}` (5 minutes, tied to the current password) instead of a session; `POST /admin/auth/login/2fa {challengeToken, code | recoveryCode}` returns the session. Each code works once (`totpLastStep`); 5 wrong codes in a row pause the step for 15 minutes.
-- **Reset**: a super admin uses `POST /admin/team/:id/2fa/reset {note?}` (signs them out). If no super admin can sign in, `npm run admin:2fa:reset -- <email>` from the server shell.
+- **Reset**: a super admin uses `POST /admin/team/:id/2fa/reset {note?, currentPassword, code?}` (signs them out). If no super admin can sign in, `npm run admin:2fa:reset -- <email>` from the server shell.
+- **Re-confirm for team actions**: `POST /admin/team`, `PATCH /admin/team/:id`, `/temporary-password` and `/2fa/reset` also need `currentPassword` (the acting super admin's own), plus `code` (authenticator or recovery code) when their 2FA is on; without it they answer `400 STEP_UP_CODE_REQUIRED`. 10 wrong tries per 15 minutes per admin.
 - Audit actions: `admin.2fa.enable`, `.disable`, `.recovery_codes.regenerate`, `.recovery_code.use`, `.reset`. Each emails the admin it's about: `email_deliveries.auditLogId` points at the audit entry (one-source CHECK in `safeguards.sql`).
 - Already-issued access tokens stay valid until they expire (`ACCESS_TOKEN_TTL_SECONDS`, 15 minutes by default).
 - Needs email set up (`EMAIL_DRIVER`); without it, forgot-password requests are logged as a warning and nothing is sent. With `EMAIL_DRIVER=log` the link appears in the server log (development only).
@@ -166,6 +189,22 @@ Optional per admin (the console nudges admins without it). TOTP authenticator ap
 - **Never cached:** money, ledger, invoices, payments, anything private or viewer-specific. The owner of a listing always gets a fresh read, and consent checks (tenant score sharing, review visibility) run on every request before any cached data is used.
 - **Debugging:** `GET /listings` and `GET /listings/:id` return `X-Cache: HIT` or `MISS`. `LOG_LEVEL=debug` logs every hit, miss and invalidation.
 - **Adding a cache:** wrap the read in `cached(key, ttl, load, namespace)` and call `invalidateNamespace(namespace)` (or a helper like `invalidateListings()`) after every write that changes it.
+
+## Rate limits
+
+`lib/rate-limit.ts`. Counters are kept in Redis when `REDIS_URL` is set, so they are shared by every instance and survive the free plan's sleep. Without Redis they are kept in memory. If Redis is down, requests pass.
+
+| Limit | Key | Allowed |
+|---|---|---|
+| Every request (not `/health`, `/webhooks`) | IP | 600 a minute |
+| Sign-in, sign-up, password and email routes | IP | 30 in 15 min (admins: 10) |
+| Failed sign-ins | account (app + email) | 10 in 15 min |
+| New accounts | IP | 10 an hour |
+| Session refresh | IP | 300 in 15 min |
+| Upload links | user | 200 an hour |
+| New draft leases | owner | 30 an hour |
+
+Limits are by IP, so `trust proxy` (`app.ts`) must match the proxies in front of the server, or every user would share one IP.
 
 ## Logging
 

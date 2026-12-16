@@ -28,13 +28,16 @@ function sendFile(res: Response, buf: Buffer, type: string, name: string) {
   res.send(buf);
 }
 
+const isLegacyAgreementKey = (key: string) => /^agreements\/[^/]+\.pdf$/.test(key);
+
 agreementRouter.get("/:id/agreement", requireAuth, async (req, res) => {
   const me = authUser(req);
   const l = await prisma.lease.findUnique({ where: { id: param(req, "id") }, select: { id: true, ownerId: true, tenantId: true, status: true, agreementKey: true } });
   if (!l || (l.ownerId !== me.sub && l.tenantId !== me.sub) || (l.tenantId === me.sub && l.status === "DRAFT")) throw notFound("Lease");
   if (!["ACTIVE", "NOTICE", "ENDED"].includes(l.status)) throw conflict("The agreement is created when the tenant accepts the lease");
   let key = l.agreementKey;
-  if (!key || (await storage.head(key)) === null) key = await generateAgreement(l.id);
+  // Agreements made before random keys (agreements/<leaseId>.pdf) are rebuilt under a new key; the old file is removed.
+  if (!key || isLegacyAgreementKey(key) || (await storage.head(key)) === null) key = await generateAgreement(l.id);
   if (!key) throw conflict("The agreement couldn't be created just now. Try again in a minute.");
   res.json({ url: await storage.privateUrl(key, 300), fileName: `HomeLedger-agreement-${l.id.slice(-6)}.pdf` });
 });

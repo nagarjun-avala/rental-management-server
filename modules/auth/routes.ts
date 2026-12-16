@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
+import { limiter as rateLimit, loginAccountLimiter, refreshLimiter, signupLimiter } from "../../lib/rate-limit";
 import { config } from "../../config";
 import {
   APPS,
@@ -18,6 +18,7 @@ import {
   type EmailChangeStatusDTO,
   type EmailChangedDTO,
 } from "../../contracts";
+import { clearScopedCookie, setScopedCookie, userCookiePath } from "../../lib/cookies";
 import { emailEnabled } from "../../lib/mailer";
 import { invalidateListings } from "../listings/cache";
 import { logger } from "../../lib/logger";
@@ -33,22 +34,10 @@ import * as privacy from "../privacy/service";
 
 export const authRouter = Router();
 
-const limiter = rateLimit({
-  windowMs: 15 * 60_000,
-  limit: config.NODE_ENV === "test" ? 10_000 : 30,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: { error: { code: "RATE_LIMITED", message: "Too many attempts. Try again in a few minutes." } },
-});
+const limiter = rateLimit("auth", { windowMs: 15 * 60_000, limit: 30, message: "Too many attempts. Try again in a few minutes." });
 
 /** Forgot password: per IP, on top of the per-account throttle in password.ts. */
-const forgotLimiter = rateLimit({
-  windowMs: 15 * 60_000,
-  limit: config.NODE_ENV === "test" ? 10_000 : 5,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: { error: { code: "RATE_LIMITED", message: "Too many reset requests. Try again in a few minutes." } },
-});
+const forgotLimiter = rateLimit("forgot-password", { windowMs: 15 * 60_000, limit: 5, message: "Too many reset requests. Try again in a few minutes." });
 
 /** Each frontend sends X-HomeLedger-App. The custom header also forces a CORS preflight, which blocks CSRF on cookie routes. */
 function appOf(req: Request): AppName {
@@ -60,11 +49,10 @@ function appOf(req: Request): AppName {
 const cookieName = (app: AppName) => `hl_rt_${app}`;
 
 function setRefreshCookie(res: Response, app: AppName, token: string) {
-  res.cookie(cookieName(app), token, {
+  setScopedCookie(res, cookieName(app), token, userCookiePath(), {
     httpOnly: true,
     secure: config.isProd,
     sameSite: "lax",
-    path: "/",
     maxAge: config.REFRESH_TOKEN_TTL_DAYS * 86_400_000,
   });
 }
@@ -74,19 +62,19 @@ function send(res: Response, app: AppName, issued: { accessToken: string; refres
   res.status(status).json({ accessToken: issued.accessToken, user: issued.user });
 }
 
-authRouter.post("/register", limiter, async (req, res) => {
+authRouter.post("/register", limiter, signupLimiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(registerSchema, req.body);
   send(res, app, await auth.register(input, app, req.header("user-agent"), req.ip), 201);
 });
 
-authRouter.post("/login", limiter, async (req, res) => {
+authRouter.post("/login", limiter, loginAccountLimiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(loginSchema, req.body);
   send(res, app, await auth.login(input, app, req.header("user-agent")));
 });
 
-authRouter.post("/refresh", async (req, res) => {
+authRouter.post("/refresh", refreshLimiter, async (req, res) => {
   const app = appOf(req);
   const token = req.cookies?.[cookieName(app)];
   if (!token) {
@@ -96,7 +84,7 @@ authRouter.post("/refresh", async (req, res) => {
   try {
     send(res, app, await auth.refresh(token, app, req.header("user-agent")));
   } catch (e) {
-    res.clearCookie(cookieName(app), { path: "/" });
+    clearScopedCookie(res, cookieName(app), userCookiePath());
     throw e;
   }
 });
@@ -104,7 +92,7 @@ authRouter.post("/refresh", async (req, res) => {
 authRouter.post("/logout", async (req, res) => {
   const app = appOf(req);
   await auth.logout(req.cookies?.[cookieName(app)]);
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 
@@ -130,13 +118,7 @@ authRouter.post("/consents", requireAuth, async (req, res) => {
 });
 
 // ---------- Your data (Settings → Privacy) ----------
-const exportLimiter = rateLimit({
-  windowMs: 60 * 60_000,
-  limit: config.NODE_ENV === "test" ? 10_000 : 10,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: { error: { code: "RATE_LIMITED", message: "Too many downloads. Try again in an hour." } },
-});
+const exportLimiter = rateLimit("data-export", { windowMs: 60 * 60_000, limit: 10, message: "Too many downloads. Try again in an hour." });
 
 /** Download everything HomeLedger holds about my account, as a JSON file. */
 authRouter.get("/me/export", exportLimiter, requireAuth, async (req, res) => {
@@ -162,7 +144,7 @@ authRouter.post("/me/close", limiter, requireAuth, async (req, res) => {
   const input = parse(closeAccountSchema, req.body);
   await privacy.closeAccount(me.sub, input.password, { app, ip: req.ip });
   req.log.info("Account closed by the user");
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 
@@ -233,7 +215,7 @@ authRouter.post("/password/reset", limiter, async (req, res) => {
   const input = parse(resetPasswordSchema, req.body);
   await password.resetPassword(input, app);
   // Every session was revoked, including any in this browser.
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 

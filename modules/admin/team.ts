@@ -14,9 +14,10 @@ import { prisma } from "../../lib/prisma";
 import { recordAudit } from "./audit";
 import { adminDTO } from "./auth";
 import { currentAdmin } from "./guard";
+import { requireStepUp } from "./step-up";
 import { TWO_FACTOR_OFF, queueSecurityNotice, sendSecurityNotices } from "./two-factor";
 
-/** Admin team management. Mounted behind requirePermission("admins.manage") (super admins only). */
+/** Admin team management. Mounted behind requirePermission("admins.manage") (super admins only). Every change needs requireStepUp. */
 export const adminTeamRouter = Router();
 
 adminTeamRouter.get("/", async (_req, res) => {
@@ -28,7 +29,7 @@ adminTeamRouter.get("/", async (_req, res) => {
  * Adds an admin. The super admin picks the first password and passes it on, so the new admin has to choose their own
  * before they can do anything else (mustChangePassword, same as a temporary password but without the 72-hour expiry).
  */
-adminTeamRouter.post("/", async (req, res) => {
+adminTeamRouter.post("/", requireStepUp, async (req, res) => {
   const input = parse(adminCreateSchema, req.body);
   if (await prisma.admin.findUnique({ where: { email: input.email } })) throw conflict("An admin with this email already exists");
   const me = currentAdmin(req);
@@ -42,7 +43,7 @@ adminTeamRouter.post("/", async (req, res) => {
   res.status(201).json(adminDTO(a));
 });
 
-adminTeamRouter.patch("/:id", async (req, res) => {
+adminTeamRouter.patch("/:id", requireStepUp, async (req, res) => {
   const id = param(req, "id");
   const input = parse(adminUpdateSchema, req.body);
   const me = currentAdmin(req);
@@ -75,7 +76,7 @@ adminTeamRouter.patch("/:id", async (req, res) => {
  * every other admin route answers PASSWORD_CHANGE_REQUIRED. The admin is signed out everywhere and gets an email
  * (without the password). Two-factor sign-in stays on if it was on.
  */
-adminTeamRouter.post("/:id/temporary-password", async (req, res) => {
+adminTeamRouter.post("/:id/temporary-password", requireStepUp, async (req, res) => {
   const id = param(req, "id");
   const { note } = parse(adminTeamSecuritySchema, req.body ?? {});
   if (id === currentAdmin(req).id) throw forbidden("Change your own password from My account.");
@@ -101,7 +102,7 @@ adminTeamRouter.post("/:id/temporary-password", async (req, res) => {
  * Resets another admin's two-factor sign-in (lost phone and recovery codes). They're signed out everywhere, sign in
  * with just their password, and can set 2FA up again from My account. Audited, and the admin gets an email.
  */
-adminTeamRouter.post("/:id/2fa/reset", async (req, res) => {
+adminTeamRouter.post("/:id/2fa/reset", requireStepUp, async (req, res) => {
   const id = param(req, "id");
   const { note } = parse(adminTeamSecuritySchema, req.body ?? {});
   if (id === currentAdmin(req).id) throw forbidden("Manage your own two-factor sign-in from My account.");
