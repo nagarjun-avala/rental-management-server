@@ -13,6 +13,7 @@ import { platformCapBps } from "../maintenance/credit";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { propertyDTO } from "./serialize";
@@ -97,7 +98,7 @@ propertiesRouter.put("/:id/repair-credit-cap", async (req, res) => {
 // 2. Browser PUTs the file straight to storage
 // 3. POST photos/:photoId/confirm -> server checks the object exists, marks READY
 
-propertiesRouter.post("/:id/photos/upload-url", async (req, res) => {
+propertiesRouter.post("/:id/photos/upload-url", uploadLimiter, async (req, res) => {
   const p = await ownedProperty(req, param(req, "id"));
   const input = parse(photoUploadRequestSchema, req.body);
   if (p.photos.length >= MAX_PHOTOS) throw badRequest(`A property can have at most ${MAX_PHOTOS} photos`);

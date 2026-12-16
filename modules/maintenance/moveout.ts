@@ -37,6 +37,7 @@ import { applyToInvoice } from "../billing/service";
 import { queueScoreRefresh } from "../scores/hooks";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth } from "../../middleware/auth";
 import { leaseCreditSummary, lockLease, remainingCredit, settleRemainingCredits } from "./credit";
@@ -82,7 +83,7 @@ moveoutRouter.get("/:id/inspections/:kind", async (req, res) => {
   res.json(await inspectionDto(lease.id, kindOf(req)));
 });
 
-moveoutRouter.post("/:id/inspections/:kind/photo-url", async (req, res) => {
+moveoutRouter.post("/:id/inspections/:kind/photo-url", uploadLimiter, async (req, res) => {
   const { lease } = await party(req);
   const kind = kindOf(req);
   if (!INSPECTABLE.includes(lease.status)) throw conflict("Inspections open once the lease is active");

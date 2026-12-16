@@ -4,6 +4,7 @@ import cors from "cors";
 import helmet from "helmet";
 import { config } from "./config";
 import { APP_HEADER } from "./contracts";
+import { globalLimiter } from "./lib/rate-limit";
 import { jsonReplacer } from "./lib/serialize";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { REQUEST_ID_HEADER, requestLogger } from "./middleware/request-logger";
@@ -38,6 +39,8 @@ export function createApp() {
 
   // First, so every later middleware and handler has req.log with the request ID.
   app.use(requestLogger);
+  // Flood protection per IP, before any other work (OWASP API4). Route-level limits are tighter.
+  app.use(globalLimiter);
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(
     cors({

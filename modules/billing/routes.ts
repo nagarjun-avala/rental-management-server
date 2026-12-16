@@ -31,6 +31,7 @@ import { addMonths, istToday, monthStart, ym } from "../../lib/dates";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { convenienceFee, gateway, mockCheckout } from "./gateway";
@@ -218,7 +219,7 @@ invoicesRouter.post("/:id/checkout", requireRole("TENANT"), async (req, res) => 
 });
 
 /** Presigned upload for a payment proof (UPI receipt screenshot, bank slip). Private storage, scoped to the lease. */
-invoicesRouter.post("/:id/proof-upload-url", async (req, res) => {
+invoicesRouter.post("/:id/proof-upload-url", uploadLimiter, async (req, res) => {
   const { inv, isOwner, isTenant } = await loadInvoice(req);
   if (!isOwner && !isTenant) throw forbidden();
   const input = parse(proofUploadRequestSchema, req.body);
