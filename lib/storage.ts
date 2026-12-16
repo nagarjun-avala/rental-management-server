@@ -94,7 +94,7 @@ class S3Storage implements Storage {
 // ---------- Local disk (development only) ----------
 // Mimics presigned URLs: PUT/GET /uploads/<key>?exp=..&sig=.. served by the uploads router.
 export function signLocal(method: string, key: string, exp: number): string {
-  return crypto.createHmac("sha256", config.JWT_ACCESS_SECRET).update(`${method}:${key}:${exp}`).digest("base64url");
+  return crypto.createHmac("sha256", config.LINK_SIGNING_KEY ?? config.JWT_ACCESS_SECRET).update(`${method}:${key}:${exp}`).digest("base64url");
 }
 
 export function localPath(key: string): string {

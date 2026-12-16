@@ -266,8 +266,9 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
 
 const csvCell = (v: string | number | null | undefined) => {
   const s = v == null ? "" : String(v);
-  // Formula injection guard for spreadsheets.
-  const safe = /^[=+\-@\t\r]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
+  // Formula injection guard for spreadsheets: a cell starting with = + - @ | tab or CR is shown as text,
+  // unless the whole cell is a plain number (e.g. -1250.00), which can't run anything.
+  const safe = /^[=+\-@|\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s) ? `'${s}` : s;
   return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 export const toCsv = (header: string[], body: (string | number | null)[][]) => [header, ...body].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";

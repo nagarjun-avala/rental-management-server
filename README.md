@@ -66,8 +66,8 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `NODE_ENV` | `development` | `development`, `test` or `production` |
 | `PORT` | `4000` | |
 | `DATABASE_URL` | (required) | e.g. `postgresql://homeledger:homeledger@localhost:5432/homeledger` |
-| `CORS_ORIGINS` | the three local app URLs | Comma separated browser origins |
-| `JWT_ACCESS_SECRET` | (required) | At least 32 random characters (`openssl rand -base64 48`). In production the server refuses to start with the `.env.example` placeholder or another obviously weak value; the same applies to `ADMIN_2FA_ENCRYPTION_KEY` |
+| `CORS_ORIGINS` | the three local app URLs (none in production) | Comma separated browser origins. The web apps call the API through their own `/api` rewrite, so they don't need an entry. In production only `https://host` origins are kept; `localhost`, plain `http` and `*` entries are ignored with a warning |
+| `JWT_ACCESS_SECRET` | (required) | At least 32 random characters (`openssl rand -base64 48`). In production the server refuses to start with the `.env.example` placeholder or another obviously weak value; the same applies to `ADMIN_2FA_ENCRYPTION_KEY`, `PAN_HASH_KEY` and `LINK_SIGNING_KEY` |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token life (15 min) |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token life |
 | `PUBLIC_API_URL` | `http://localhost:4000` | Used for local upload/download links |
@@ -86,6 +86,8 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
 | `ADMIN_2FA_ENCRYPTION_KEY` | derived from `JWT_ACCESS_SECRET` | Encrypts admins' two-factor secrets (32+ characters). Set it so rotating `JWT_ACCESS_SECRET` doesn't switch off everyone's 2FA. Changing it later switches off 2FA for every admin |
+| `PAN_HASH_KEY` | derived from `JWT_ACCESS_SECRET` | Keys the tenant PAN hash that spots one PAN on two accounts (32+ characters). Only hashes are stored, so set it once to the **current** `JWT_ACCESS_SECRET` value; after that `JWT_ACCESS_SECRET` can be rotated without losing matches |
+| `LINK_SIGNING_KEY` | derived from `JWT_ACCESS_SECRET` | Signs password-reset, email-change and unsubscribe links (32+ random characters). Changing it only expires links already sent |
 | `TENANT_APP_URL`, `OWNER_APP_URL`, `ADMIN_APP_URL` | `http://localhost:3000`, `http://localhost:3001`, `http://localhost:3002` | App addresses used for links in emails (admins only get account emails, e.g. email change) |
 | `EMAIL_DRIVER` | picked from the variables below | `smtp`, `resend`, `log` (prints emails, development) or `none`. Empty: `smtp` if `SMTP_HOST` is set, `resend` if `RESEND_API_KEY` is set, else `none` (no emails, in-app only) |
 | `EMAIL_FROM` | `HomeLedger <no-reply@localhost>` | Sender on a domain verified with your provider. Required in production when email is on |

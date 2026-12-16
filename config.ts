@@ -6,7 +6,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().default(4000),
   DATABASE_URL: z.string().min(1),
-  CORS_ORIGINS: z.string().default("http://localhost:3000,http://localhost:3001,http://localhost:3002"),
+  CORS_ORIGINS: z.string().optional(),
   JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
@@ -69,6 +69,16 @@ const envSchema = z.object({
    * Changing this key later switches off 2FA for every admin (they set it up again).
    */
   ADMIN_2FA_ENCRYPTION_KEY: z.string().min(32, "ADMIN_2FA_ENCRYPTION_KEY must be at least 32 characters").optional().or(z.literal("").transform(() => undefined)),
+  /**
+   * Keys kept apart from JWT_ACCESS_SECRET (audit M6). Optional: when empty, each falls back to today's key derived
+   * from JWT_ACCESS_SECRET, so nothing changes until they are set.
+   * - PAN_HASH_KEY keys the tenant PAN hash used to spot one PAN on two accounts. Only hashes are stored, so set it to
+   *   the CURRENT JWT_ACCESS_SECRET value once; after that JWT_ACCESS_SECRET can be rotated without losing matches.
+   * - LINK_SIGNING_KEY signs password-reset, email-change and unsubscribe links (and local upload URLs). Any new random
+   *   value works; changing it only expires links already sent.
+   */
+  PAN_HASH_KEY: z.string().min(32, "PAN_HASH_KEY must be at least 32 characters").optional().or(z.literal("").transform(() => undefined)),
+  LINK_SIGNING_KEY: z.string().min(32, "LINK_SIGNING_KEY must be at least 32 characters").optional().or(z.literal("").transform(() => undefined)),
   /** Admin console address, for links in admins' account emails (email change confirmation). */
   ADMIN_APP_URL: z.string().url().default("http://localhost:3002"),
   /** Owner app address, for links in owners' emails. */
@@ -118,7 +128,7 @@ if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "loc
 
 if (parsed.data.NODE_ENV === "production") {
   // A secret copied from .env.example (or any public placeholder) would let anyone sign tokens for any account.
-  for (const name of ["JWT_ACCESS_SECRET", "ADMIN_2FA_ENCRYPTION_KEY"] as const) {
+  for (const name of ["JWT_ACCESS_SECRET", "ADMIN_2FA_ENCRYPTION_KEY", "PAN_HASH_KEY", "LINK_SIGNING_KEY"] as const) {
     const value = parsed.data[name];
     const reason = value ? weakSecretReason(value) : null;
     if (reason) {
@@ -159,9 +169,24 @@ if (parsed.data.NODE_ENV === "production" && (emailDriver === "smtp" || emailDri
   process.exit(1);
 }
 
+/**
+ * CORS (audit L7). The web apps call the API through their own /api rewrite, so browsers rarely need CORS at all.
+ * In production only https origins are allowed: localhost, plain http and "*" entries are dropped with a warning,
+ * and an unset CORS_ORIGINS means no cross-origin browser calls (instead of the localhost defaults).
+ */
+export function corsOriginsFor(raw: string | undefined, isProd: boolean): string[] {
+  const list = (raw ?? (isProd ? "" : "http://localhost:3000,http://localhost:3001,http://localhost:3002")).split(",").map((s) => s.trim()).filter(Boolean);
+  if (!isProd) return list;
+  const kept = list.filter((o) => /^https:\/\/[^*/\s]+$/.test(o) && !/^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
+  const dropped = list.filter((o) => !kept.includes(o));
+  if (dropped.length) logger.warn({ dropped }, "CORS_ORIGINS entries ignored in production (only https://host origins are allowed)");
+  if (raw === undefined) logger.warn("CORS_ORIGINS is not set: cross-origin browser calls are refused (the web apps' /api rewrite is unaffected)");
+  return kept;
+}
+
 export const config = {
   ...parsed.data,
   emailDriver,
-  corsOrigins: parsed.data.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean),
+  corsOrigins: corsOriginsFor(parsed.data.CORS_ORIGINS, parsed.data.NODE_ENV === "production"),
   isProd: parsed.data.NODE_ENV === "production",
 };
