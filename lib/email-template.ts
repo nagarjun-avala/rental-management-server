@@ -15,7 +15,7 @@ export const appUrlFor = (role: string) =>
   (role === "OWNER" ? config.OWNER_APP_URL : role === "ADMIN" ? config.ADMIN_APP_URL : config.TENANT_APP_URL).replace(/\/$/, "");
 
 // ---------- Unsubscribe links ----------
-const key = () => crypto.createHash("sha256").update(`email-unsubscribe:${config.JWT_ACCESS_SECRET}`).digest();
+const key = () => crypto.createHash("sha256").update(`email-unsubscribe:${config.LINK_SIGNING_KEY ?? config.JWT_ACCESS_SECRET}`).digest();
 const sign = (data: string) => crypto.createHmac("sha256", key()).update(data).digest("base64url").slice(0, 22);
 
 export function unsubscribeToken(userId: string, category: NotificationCategory) {

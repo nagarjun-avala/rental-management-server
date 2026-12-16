@@ -41,7 +41,7 @@ export type Account = { kind: "user"; id: string } | { kind: "admin"; id: string
 export const INVALID_EMAIL_CHANGE_LINK = "This confirmation link has expired or was already used. Ask for a new one from Settings.";
 export const EMAIL_TAKEN = "Another account already uses this email";
 
-const changeKey = () => crypto.createHash("sha256").update(`email-change:${config.JWT_ACCESS_SECRET}`).digest();
+const changeKey = () => crypto.createHash("sha256").update(`email-change:${config.LINK_SIGNING_KEY ?? config.JWT_ACCESS_SECRET}`).digest();
 
 /** The secret part of a confirmation link, rebuilt from the row id. */
 export function emailChangeTokenFor(changeId: string) {

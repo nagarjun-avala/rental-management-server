@@ -34,7 +34,7 @@ export const RESET_EMAIL_TYPE = "account.password_reset";
 const BCRYPT_ROUNDS = 12;
 const appForRole = (role: Role): AppName => (role === "OWNER" ? "owner" : "tenant");
 
-const resetKey = () => crypto.createHash("sha256").update(`password-reset:${config.JWT_ACCESS_SECRET}`).digest();
+const resetKey = () => crypto.createHash("sha256").update(`password-reset:${config.LINK_SIGNING_KEY ?? config.JWT_ACCESS_SECRET}`).digest();
 
 /** The secret part of a reset link, rebuilt from the row id. */
 export function resetTokenFor(resetId: string) {
