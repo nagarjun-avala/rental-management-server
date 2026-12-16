@@ -52,7 +52,7 @@ describe("admin auth (separate admins table)", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const other = await makeAdmin("SUPPORT");
     expect((await api().get("/admin/stats").auth(other.token, { type: "bearer" })).status).toBe(200);
-    const r = await api().patch(`/admin/team/${other.admin.id}`).auth(boss.token, { type: "bearer" }).send({ isActive: false });
+    const r = await api().patch(`/admin/team/${other.admin.id}`).auth(boss.token, { type: "bearer" }).send({ currentPassword: "password123", isActive: false });
     expect(r.status).toBe(200);
     expect((await api().get("/admin/stats").auth(other.token, { type: "bearer" })).status).toBe(401);
     expect((await api().post("/admin/auth/login").set(ADMIN).send({ email: other.admin.email, password: "password123" })).status).toBe(401);
@@ -90,7 +90,7 @@ describe("admin roles", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const ts = await makeAdmin("TRUST_SAFETY");
     expect((await api().get("/admin/audit").auth(ts.token, { type: "bearer" })).status).toBe(200);
-    await api().patch(`/admin/team/${ts.admin.id}`).auth(boss.token, { type: "bearer" }).send({ role: "SUPPORT", note: "Moved teams" });
+    await api().patch(`/admin/team/${ts.admin.id}`).auth(boss.token, { type: "bearer" }).send({ currentPassword: "password123", role: "SUPPORT", note: "Moved teams" });
     expect((await api().get("/admin/audit").auth(ts.token, { type: "bearer" })).status).toBe(403);
   });
 });
@@ -99,17 +99,17 @@ describe("admin team", () => {
   it("super admins add admins and change roles; every change is audited", async () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const auth = { type: "bearer" as const };
-    const weak = await api().post("/admin/team").auth(boss.token, auth).send({ name: "New", email: "new@x.com", role: "SUPPORT", password: "short" });
+    const weak = await api().post("/admin/team").auth(boss.token, auth).send({ currentPassword: "password123", name: "New", email: "new@x.com", role: "SUPPORT", password: "short" });
     expect(weak.status).toBe(400);
-    const c = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
+    const c = await api().post("/admin/team").auth(boss.token, auth).send({ currentPassword: "password123", name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
     expect(c.status).toBe(201);
     expect(c.body).toMatchObject({ role: "SUPPORT", permissions: ["users.read", "users.sessions", "listings.read", "payments.read", "disputes.read", "scores.read", "kyc.read"] });
-    const dup = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
+    const dup = await api().post("/admin/team").auth(boss.token, auth).send({ currentPassword: "password123", name: "Neha", email: "neha@x.com", role: "SUPPORT", password: "a-long-password-1" });
     expect(dup.status).toBe(409);
     const login = await api().post("/admin/auth/login").set(ADMIN).send({ email: "neha@x.com", password: "a-long-password-1" });
     expect(login.status).toBe(200);
     expect(login.body.admin.mustChangePassword).toBe(true);
-    await api().patch(`/admin/team/${c.body.id}`).auth(boss.token, auth).send({ role: "TRUST_SAFETY" });
+    await api().patch(`/admin/team/${c.body.id}`).auth(boss.token, auth).send({ currentPassword: "password123", role: "TRUST_SAFETY" });
     const audit = await api().get(`/admin/audit?targetId=${c.body.id}`).auth(boss.token, auth);
     expect(audit.body.items.map((a: { action: string }) => a.action)).toEqual(["admin.role.change", "admin.create"]);
     expect(audit.body.items[0].reason).toBe("SUPPORT → TRUST_SAFETY");
@@ -118,7 +118,7 @@ describe("admin team", () => {
   it("a new admin has to choose their own password before doing anything else", async () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const auth = { type: "bearer" as const };
-    const c = await api().post("/admin/team").auth(boss.token, auth).send({ name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "first-password-1" });
+    const c = await api().post("/admin/team").auth(boss.token, auth).send({ currentPassword: "password123", name: "Neha Joshi", email: "neha@x.com", role: "SUPPORT", password: "first-password-1" });
     expect(c.status).toBe(201);
     expect(c.body.mustChangePassword).toBe(true);
     const row = await prisma.admin.findUniqueOrThrow({ where: { id: c.body.id } });
@@ -160,10 +160,10 @@ describe("admin team", () => {
   it("can't change yourself, and always keeps one active super admin", async () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const auth = { type: "bearer" as const };
-    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(boss.token, auth).send({ role: "SUPPORT" })).status).toBe(403);
+    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(boss.token, auth).send({ currentPassword: "password123", role: "SUPPORT" })).status).toBe(403);
     // A second super admin can't demote the first if that would leave none... here two exist, so demoting one is fine,
     const two = await makeAdmin("SUPER_ADMIN");
-    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(two.token, auth).send({ role: "SUPPORT" })).status).toBe(200);
+    expect((await api().patch(`/admin/team/${boss.admin.id}`).auth(two.token, auth).send({ currentPassword: "password123", role: "SUPPORT" })).status).toBe(200);
     // ...and the database refuses to remove the last one even if the app check is bypassed.
     await expect(prisma.admin.update({ where: { id: two.admin.id }, data: { isActive: false } })).rejects.toThrow(/super admin/);
   });

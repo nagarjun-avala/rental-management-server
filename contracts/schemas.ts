@@ -320,6 +320,18 @@ const page = z.coerce.number().int().min(1).max(10_000).default(1);
 const pageSize = z.coerce.number().int().min(1).max(100).default(20);
 const note = z.string().trim().max(1000).optional();
 
+/**
+ * Step-up check for super admins' team actions (add an admin, change role or status, temporary password, 2FA reset):
+ * the acting admin's own password, plus a code from their authenticator app (or a recovery code) when their 2FA is on.
+ */
+export const adminStepUpFields = {
+  currentPassword: z.string().min(1, "Enter your password to confirm").max(128),
+  code: z.string().trim().min(6, "Enter a code from your authenticator app or a recovery code").max(20).optional(),
+};
+export const adminStepUpSchema = z.object(adminStepUpFields);
+export type AdminStepUpInput = z.infer<typeof adminStepUpSchema>;
+export const STEP_UP_CODE_REQUIRED = "STEP_UP_CODE_REQUIRED";
+
 export const adminUsersQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   role: z.enum(["OWNER", "TENANT"]).optional(),
@@ -373,11 +385,12 @@ export const adminCreateSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   role: z.enum(ADMIN_ROLES),
   password: adminPasswordRule,
+  ...adminStepUpFields,
 });
 export type AdminCreateInput = z.infer<typeof adminCreateSchema>;
 
 export const adminUpdateSchema = z
-  .object({ role: z.enum(ADMIN_ROLES).optional(), isActive: z.boolean().optional(), note })
+  .object({ role: z.enum(ADMIN_ROLES).optional(), isActive: z.boolean().optional(), note, ...adminStepUpFields })
   .refine((v) => v.role !== undefined || v.isActive !== undefined, "Change the role or the status");
 export type AdminUpdateInput = z.infer<typeof adminUpdateSchema>;
 
@@ -421,5 +434,5 @@ export const adminTwoFactorDisableSchema = z.object({
 export type AdminTwoFactorDisableInput = z.infer<typeof adminTwoFactorDisableSchema>;
 
 /** POST /admin/team/:id/temporary-password and /admin/team/:id/2fa/reset (super admins). */
-export const adminTeamSecuritySchema = z.object({ note });
+export const adminTeamSecuritySchema = z.object({ note, ...adminStepUpFields });
 export type AdminTeamSecurityInput = z.infer<typeof adminTeamSecuritySchema>;

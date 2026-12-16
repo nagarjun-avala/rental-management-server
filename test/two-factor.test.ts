@@ -228,7 +228,7 @@ describe("super admin: reset another admin's two-factor", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const { token, admin, cookie } = await makeAdmin("SUPPORT");
     await enable2fa(token, cookie);
-    const reset = (as: string, id: string) => api().post(`/admin/team/${id}/2fa/reset`).auth(as, { type: "bearer" }).send({ note: "Lost phone" });
+    const reset = (as: string, id: string) => api().post(`/admin/team/${id}/2fa/reset`).auth(as, { type: "bearer" }).send({ currentPassword: "password123", note: "Lost phone" });
 
     expect((await reset(token, admin.id)).status).toBe(403);
     expect((await reset(boss.token, boss.admin.id)).status).toBe(403);
@@ -254,7 +254,7 @@ describe("super admin: temporary password", () => {
   it("returns a password once, signs the admin out, forces a new password before anything else", async () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const { admin, cookie } = await makeAdmin("TRUST_SAFETY");
-    const set = await api().post(`/admin/team/${admin.id}/temporary-password`).auth(boss.token, { type: "bearer" }).send({});
+    const set = await api().post(`/admin/team/${admin.id}/temporary-password`).auth(boss.token, { type: "bearer" }).send({ currentPassword: "password123" });
     expect(set.status).toBe(200);
     const temp = set.body.temporaryPassword as string;
     expect(temp).toMatch(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
@@ -303,7 +303,7 @@ describe("super admin: temporary password", () => {
     const boss = await makeAdmin("SUPER_ADMIN");
     const support = await makeAdmin("SUPPORT");
     const { secret } = await enable2fa(support.token);
-    const tp = (as: string, id: string) => api().post(`/admin/team/${id}/temporary-password`).auth(as, { type: "bearer" }).send({});
+    const tp = (as: string, id: string) => api().post(`/admin/team/${id}/temporary-password`).auth(as, { type: "bearer" }).send({ currentPassword: "password123" });
     expect((await tp(support.token, boss.admin.id)).status).toBe(403);
     expect((await tp(boss.token, boss.admin.id)).status).toBe(403);
 
@@ -318,5 +318,34 @@ describe("super admin: temporary password", () => {
     const late = await login(support.admin.email, temp);
     expect(late.status).toBe(401);
     expect(late.body.error.code).toBe("TEMPORARY_PASSWORD_EXPIRED");
+  });
+});
+
+describe("super admin team actions need the password again", () => {
+  it("refuses a missing or wrong password and changes nothing", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const other = await makeAdmin("SUPPORT");
+    const patch = (body: object) => api().patch(`/admin/team/${other.admin.id}`).auth(boss.token, { type: "bearer" }).send(body);
+    expect((await patch({ role: "FINANCE" })).status).toBe(400);
+    const wrong = await patch({ role: "FINANCE", currentPassword: "not-my-password" });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error.details.fieldErrors.currentPassword).toBeTruthy();
+    const add = await api().post("/admin/team").auth(boss.token, { type: "bearer" }).send({ name: "Neha Joshi", email: "neha2@x.com", role: "SUPPORT", password: "a-long-password-1" });
+    expect(add.status).toBe(400);
+    expect((await prisma.admin.findUniqueOrThrow({ where: { id: other.admin.id } })).role).toBe("SUPPORT");
+    expect(await prisma.admin.findUnique({ where: { email: "neha2@x.com" } })).toBeNull();
+    expect((await patch({ role: "FINANCE", currentPassword: "password123" })).status).toBe(200);
+  });
+
+  it("also needs a 2FA code when the acting super admin has 2FA on", async () => {
+    const boss = await makeAdmin("SUPER_ADMIN");
+    const other = await makeAdmin("SUPPORT");
+    const { codes } = await enable2fa(boss.token);
+    const tp = (body: object) => api().post(`/admin/team/${other.admin.id}/temporary-password`).auth(boss.token, { type: "bearer" }).send(body);
+    const noCode = await tp({ currentPassword: "password123" });
+    expect(noCode.status).toBe(400);
+    expect(noCode.body.error.code).toBe("STEP_UP_CODE_REQUIRED");
+    expect((await tp({ currentPassword: "password123", code: "000000" })).status).toBe(400);
+    expect((await tp({ currentPassword: "password123", code: codes[0] })).status).toBe(200);
   });
 });
