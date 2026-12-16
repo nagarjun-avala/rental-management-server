@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { logger } from "./lib/logger";
+import { weakSecretReason } from "./lib/secret-checks";
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -107,6 +108,18 @@ if (!parsed.success) {
 if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "local") {
   logger.fatal("STORAGE_DRIVER=local is for development only. Use s3 in production.");
   process.exit(1);
+}
+
+if (parsed.data.NODE_ENV === "production") {
+  // A secret copied from .env.example (or any public placeholder) would let anyone sign tokens for any account.
+  for (const name of ["JWT_ACCESS_SECRET", "ADMIN_2FA_ENCRYPTION_KEY"] as const) {
+    const value = parsed.data[name];
+    const reason = value ? weakSecretReason(value) : null;
+    if (reason) {
+      logger.fatal(`${name} can't be used in production: ${reason}. Generate one with: openssl rand -base64 48`);
+      process.exit(1);
+    }
+  }
 }
 
 if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_GATEWAY === "mock") {
