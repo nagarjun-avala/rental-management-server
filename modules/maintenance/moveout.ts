@@ -39,6 +39,7 @@ import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
+import { isOwnKey } from "../../lib/uploads";
 import { authUser, requireAuth } from "../../middleware/auth";
 import { leaseCreditSummary, lockLease, remainingCredit, settleRemainingCredits } from "./credit";
 import { leaseForParty, newKey } from "./shared";
@@ -98,8 +99,8 @@ moveoutRouter.put("/:id/inspections/:kind", async (req, res) => {
   const kind = kindOf(req);
   if (!INSPECTABLE.includes(lease.status)) throw conflict("Inspections open once the lease is active");
   const { items } = parse(inspectionInputSchema, req.body);
-  const prefix = `inspections/${lease.id}/`;
-  if (items.some((it) => it.photoKeys.some((k) => !k.startsWith(prefix)))) throw badRequest("Upload photos through this inspection");
+  const scope = `${lease.id}/${kind.toLowerCase()}`;
+  if (items.some((it) => it.photoKeys.some((k) => !isOwnKey(k, "inspections", scope)))) throw badRequest("Upload photos through this inspection");
   const existing = await prisma.inspection.findUnique({ where: { leaseId_kind: { leaseId: lease.id, kind } } });
   if (existing?.ownerSignedAt && existing.tenantSignedAt) throw conflict("Both of you signed this inspection; it can't be changed");
   const changed = JSON.stringify(existing?.items ?? null) !== JSON.stringify(items);

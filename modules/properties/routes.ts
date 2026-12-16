@@ -15,6 +15,7 @@ import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
+import { checkUploadSize, PHOTO_MAX_BYTES } from "../../lib/uploads";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { propertyDTO } from "./serialize";
 
@@ -121,7 +122,7 @@ propertiesRouter.post("/:id/photos/:photoId/confirm", async (req, res) => {
   const p = await ownedProperty(req, param(req, "id"));
   const photo = p.photos.find((ph) => ph.id === param(req, "photoId"));
   if (!photo) throw notFound("Photo");
-  const size = await storage.head(photo.storageKey);
+  const size = await checkUploadSize(photo.storageKey, PHOTO_MAX_BYTES);
   if (size == null) throw badRequest("Upload not found. Upload the file before confirming.");
   await prisma.propertyPhoto.update({ where: { id: photo.id }, data: { status: "READY", sizeBytes: size } });
   await invalidateListings();

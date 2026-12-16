@@ -36,12 +36,15 @@ async function endedLease() {
   return x;
 }
 
+/** A file that starts with the JPEG signature, so the server's type check accepts it. */
+const jpegFile = (text: string) => Buffer.concat([Buffer.from("ffd8ffe0", "hex"), Buffer.from(text)]);
+
 async function upload(user: Tok, type: string, text = `doc-${Math.random()}`) {
-  const up = await api().post("/kyc/documents/upload-url").set(auth(user)).send({ type, contentType: "image/jpeg", sizeBytes: text.length });
+  const up = await api().post("/kyc/documents/upload-url").set(auth(user)).send({ type, contentType: "image/jpeg", sizeBytes: jpegFile(text).length });
   expect(up.status).toBe(201);
   expect(up.body.key).toMatch(/^kyc\//);
   const u = new URL(up.body.upload.url);
-  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/jpeg").send(Buffer.from(text))).status).toBe(200);
+  expect((await api().put(u.pathname + u.search).set("Content-Type", "image/jpeg").send(jpegFile(text))).status).toBe(200);
   return up.body.key as string;
 }
 async function submit(user: Tok, type: string, extra: Record<string, unknown> = {}, text?: string) {
