@@ -61,6 +61,12 @@ const envSchema = z.object({
   TRUST_CRON: z.string().default("15 1 * * *"),
   /** Phase 5: how often scheduled admin reports are checked (cron syntax, India time). */
   REPORT_CRON: z.string().default("5 * * * *"),
+  /**
+   * Shared secret for POST /cron/:task (modules/cron/routes.ts), which a scheduler (the GitHub Actions workflow
+   * .github/workflows/scheduled-jobs.yml) calls when no worker process runs, e.g. on Render's free plan.
+   * Empty = the endpoint is off (404). Generate with: openssl rand -hex 32
+   */
+  CRON_SECRET: z.string().min(32, "CRON_SECRET must be at least 32 characters").optional().or(z.literal("").transform(() => undefined)),
   /** Phase 5: tenant app address, for the reference confirmation links tenants send out. */
   TENANT_APP_URL: z.string().url().default("http://localhost:3000"),
   /**
@@ -133,7 +139,7 @@ if (parsed.data.NODE_ENV === "production" && parsed.data.STORAGE_DRIVER === "loc
 
 if (parsed.data.NODE_ENV === "production") {
   // A secret copied from .env.example (or any public placeholder) would let anyone sign tokens for any account.
-  for (const name of ["JWT_ACCESS_SECRET", "ADMIN_2FA_ENCRYPTION_KEY", "PAN_HASH_KEY", "LINK_SIGNING_KEY"] as const) {
+  for (const name of ["JWT_ACCESS_SECRET", "ADMIN_2FA_ENCRYPTION_KEY", "PAN_HASH_KEY", "LINK_SIGNING_KEY", "CRON_SECRET"] as const) {
     const value = parsed.data[name];
     const reason = value ? weakSecretReason(value) : null;
     if (reason) {

@@ -1,0 +1,86 @@
+name: Scheduled jobs
+
+# Runs the server's background tasks over HTTP (POST /cron/:task) while production has no worker process
+# (Render free plan). Remove this workflow, and unset CRON_SECRET on the server, once a real worker or a
+# scheduled task runs `npm run worker:start` (for example on AWS).
+#
+# Needs two repository secrets: CRON_API_URL (the API's public URL, e.g. https://api.example.com, no trailing
+# slash) and CRON_SECRET (the same value as CRON_SECRET on the server). Without them every run is skipped.
+#
+# GitHub runs schedules from the default branch (main) only, in UTC, and may start them late or drop one when it
+# is busy. Every task is idempotent, so the 06:30 IST billing run is a harmless backstop for a missed 00:30 run.
+
+on:
+  schedule:
+    - cron: "0 19 * * *" # 00:30 IST: daily billing, trust, HomeTrust refresh
+    - cron: "0 1 * * *" # 06:30 IST: same again as a backstop (no-op if 00:30 ran)
+    - cron: "5 * * * *" # hourly: ticket response times, scheduled admin reports
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Tasks to run, space separated (daily-billing trust-daily score-nightly ticket-sla report-schedule send-emails)"
+        required: true
+        default: "daily-billing trust-daily score-nightly"
+
+concurrency:
+  group: scheduled-jobs
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  run:
+    name: Run tasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Pick tasks
+        id: pick
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_TASKS: ${{ github.event.inputs.tasks }}
+        run: |
+          case "$SCHEDULE" in
+            "5 * * * *") tasks="ticket-sla report-schedule" ;;
+            "") tasks="$INPUT_TASKS" ;;
+            *) tasks="daily-billing trust-daily score-nightly send-emails" ;;
+          esac
+          for t in $tasks; do
+            case "$t" in
+              daily-billing|trust-daily|score-nightly|ticket-sla|report-schedule|send-emails) ;;
+              *) echo "::error::Unknown task: $t"; exit 1 ;;
+            esac
+          done
+          echo "tasks=$tasks" >> "$GITHUB_OUTPUT"
+
+      - name: Wake the API and run tasks
+        env:
+          API_URL: ${{ secrets.CRON_API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          TASKS: ${{ steps.pick.outputs.tasks }}
+        run: |
+          if [ -z "$API_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::warning::CRON_API_URL or CRON_SECRET is not set in this repository's secrets; skipping."
+            exit 0
+          fi
+          API_URL="${API_URL%/}"
+          # A sleeping Render free instance takes about a minute to start: poll /health for up to 5 minutes.
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 20 "$API_URL/health" > /dev/null; then echo "API is up"; break; fi
+            if [ "$i" = 30 ]; then echo "::error::API did not answer /health"; exit 1; fi
+            sleep 10
+          done
+          failed=0
+          for task in $TASKS; do
+            echo "::group::$task"
+            code=$(curl -sS -o body.json -w '%{http_code}' --max-time 900 -X POST \
+              -H "Authorization: Bearer $CRON_SECRET" "$API_URL/cron/$task" || echo 000)
+            cat body.json 2>/dev/null; echo
+            echo "::endgroup::"
+            case "$code" in
+              200) echo "$task: done" ;;
+              409) echo "::notice::$task was already running" ;;
+              *) echo "::error::$task failed with HTTP $code"; failed=1 ;;
+            esac
+          done
+          exit $failed

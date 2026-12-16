@@ -8,6 +8,7 @@ import { globalLimiter } from "./lib/rate-limit";
 import { jsonReplacer } from "./lib/serialize";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { REQUEST_ID_HEADER, requestLogger } from "./middleware/request-logger";
+import { cronRouter } from "./modules/cron/routes";
 import { adminRouter } from "./modules/admin/routes";
 import { authRouter } from "./modules/auth/routes";
 import { enquiriesRouter } from "./modules/enquiries/routes";
@@ -61,6 +62,8 @@ export function createApp() {
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
   });
+  // Scheduled jobs triggered over HTTP when there is no worker (off unless CRON_SECRET is set).
+  app.use("/cron", cronRouter);
   // Phase 4: after a successful change on one of these, refresh the HomeTrust scores of the people involved.
   app.use("/tickets", refreshPartiesAfter(resolvers.tickets));
   app.use("/expenses", refreshPartiesAfter(resolvers.expenses));
