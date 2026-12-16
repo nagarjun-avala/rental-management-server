@@ -6,6 +6,7 @@ import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPE
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { leaseCreateLimiter } from "../../lib/rate-limit";
 import { OWN_LISTING_MESSAGE, samePerson } from "../../lib/same-person";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { billLease, voidInvoicesAfter } from "../billing/service";
@@ -137,7 +138,7 @@ leasesRouter.get("/:id", async (req, res) => {
 });
 
 // ---------- Owner ----------
-leasesRouter.post("/", requireRole("OWNER"), async (req, res) => {
+leasesRouter.post("/", requireRole("OWNER"), leaseCreateLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(leaseInputSchema, req.body);
   const listing = await prisma.listing.findUnique({ where: { id: input.listingId }, include: { property: true } });

@@ -28,6 +28,7 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { leaseForParty, newKey, requireLiveLease, slaFor, ticketDto, ticketInclude, type TicketRow } from "./shared";
@@ -135,7 +136,7 @@ ticketsRouter.post("/", requireRole("TENANT"), async (req, res) => {
 });
 
 // ---------- Photos (either party, while the ticket is open) ----------
-ticketsRouter.post("/:id/photos/upload-url", async (req, res) => {
+ticketsRouter.post("/:id/photos/upload-url", uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const { t } = await load(me.sub, param(req, "id"));
   if (t.status === "CANCELLED" || t.status === "CONFIRMED") throw conflict("This ticket is closed");

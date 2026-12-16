@@ -12,7 +12,7 @@
  */
 import crypto from "node:crypto";
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { limiter as rateLimit, uploadLimiter } from "../../lib/rate-limit";
 import { Prisma } from "../../generated/prisma/client";
 import {
   KYC_DOC_INFO,
@@ -65,7 +65,7 @@ kycRouter.get("/me", async (req, res) => {
   res.json(body);
 });
 
-kycRouter.post("/documents/upload-url", async (req, res) => {
+kycRouter.post("/documents/upload-url", uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(kycUploadRequestSchema, req.body);
   if (!docTypeAllowed(me.role, input.type)) throw badRequest(`${kycDocLabel(input.type)} isn't used for ${me.role.toLowerCase()}s`);
@@ -167,7 +167,7 @@ kycRouter.delete("/references/:id", requireRole("TENANT"), async (req, res) => {
 });
 
 // ---------- Public reference confirmation ----------
-const refLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+const refLimiter = rateLimit("references", { windowMs: 15 * 60_000, limit: 30 });
 referencesRouter.use(refLimiter);
 
 async function byToken(token: string) {

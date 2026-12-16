@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
+import { limiter as rateLimit, loginAccountLimiter, refreshLimiter } from "../../lib/rate-limit";
 import bcrypt from "bcryptjs";
 import type { Admin, Prisma } from "../../generated/prisma/client";
 import { config } from "../../config";
@@ -63,13 +63,7 @@ const COOKIE = "hl_rt_admin";
 const REUSE_GRACE_MS = 10_000;
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);
 
-const limiter = rateLimit({
-  windowMs: 15 * 60_000,
-  limit: config.NODE_ENV === "test" ? 10_000 : 10,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: { error: { code: "RATE_LIMITED", message: "Too many attempts. Try again in a few minutes." } },
-});
+const limiter = rateLimit("admin-auth", { windowMs: 15 * 60_000, limit: 10, message: "Too many attempts. Try again in a few minutes." });
 
 export function adminDTO(a: Admin): AdminDTO {
   return {
@@ -113,7 +107,7 @@ async function issue(res: Response, admin: Admin, familyId: string, userAgent?: 
   return row.id;
 }
 
-adminAuthRouter.post("/login", limiter, async (req, res) => {
+adminAuthRouter.post("/login", limiter, loginAccountLimiter, async (req, res) => {
   checkHeader(req);
   const { email, password } = parse(adminLoginSchema, req.body);
   const admin = await prisma.admin.findUnique({ where: { email } });
@@ -189,7 +183,7 @@ adminAuthRouter.post("/login/2fa", limiter, async (req, res) => {
   await issue(res, updated, crypto.randomUUID(), req.header("user-agent"));
 });
 
-adminAuthRouter.post("/refresh", async (req, res) => {
+adminAuthRouter.post("/refresh", refreshLimiter, async (req, res) => {
   checkHeader(req);
   const presented = req.cookies?.[COOKIE];
   const fail = () => {

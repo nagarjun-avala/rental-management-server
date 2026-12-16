@@ -25,6 +25,7 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
+import { uploadLimiter } from "../../lib/rate-limit";
 import { storage } from "../../lib/storage";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
 import { grantCredit, lockLease } from "./credit";
@@ -69,7 +70,7 @@ expensesRouter.get("/:id", async (req, res) => {
 });
 
 // ---------- Tenant ----------
-expensesRouter.post("/bill-upload-url", requireRole("TENANT"), async (req, res) => {
+expensesRouter.post("/bill-upload-url", requireRole("TENANT"), uploadLimiter, async (req, res) => {
   const me = authUser(req);
   const input = parse(billUploadRequestSchema, req.body);
   const { lease, isTenant } = await leaseForParty(me.sub, input.leaseId);

@@ -291,3 +291,20 @@ DROP TRIGGER IF EXISTS "consent_records_guard" ON "consent_records";
 CREATE TRIGGER "consent_records_guard"
   BEFORE UPDATE OR DELETE ON "consent_records"
   FOR EACH ROW EXECUTE FUNCTION "consent_records_guard"();
+
+-- ===========================================================================
+-- Listing search (OWASP API4: keep public search cheap)
+-- ===========================================================================
+
+-- GET /listings?q= matches title and description with ILIKE '%q%'. Trigram indexes let Postgres
+-- use an index for that instead of reading every listing. Skipped (with a notice) where the
+-- pg_trgm extension isn't allowed, so a deploy never fails on it.
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  CREATE INDEX IF NOT EXISTS "listings_title_trgm" ON "listings" USING gin ("title" gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS "listings_description_trgm" ON "listings" USING gin ("description" gin_trgm_ops);
+EXCEPTION WHEN insufficient_privilege OR feature_not_supported OR undefined_file THEN
+  RAISE NOTICE 'pg_trgm not available; listing search runs without trigram indexes';
+END;
+$$;

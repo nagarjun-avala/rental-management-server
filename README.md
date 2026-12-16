@@ -186,6 +186,22 @@ Optional per admin (the console nudges admins without it). TOTP authenticator ap
 - **Debugging:** `GET /listings` and `GET /listings/:id` return `X-Cache: HIT` or `MISS`. `LOG_LEVEL=debug` logs every hit, miss and invalidation.
 - **Adding a cache:** wrap the read in `cached(key, ttl, load, namespace)` and call `invalidateNamespace(namespace)` (or a helper like `invalidateListings()`) after every write that changes it.
 
+## Rate limits
+
+`lib/rate-limit.ts`. Counters are kept in Redis when `REDIS_URL` is set, so they are shared by every instance and survive the free plan's sleep. Without Redis they are kept in memory. If Redis is down, requests pass.
+
+| Limit | Key | Allowed |
+|---|---|---|
+| Every request (not `/health`, `/webhooks`) | IP | 600 a minute |
+| Sign-in, sign-up, password and email routes | IP | 30 in 15 min (admins: 10) |
+| Failed sign-ins | account (app + email) | 10 in 15 min |
+| New accounts | IP | 10 an hour |
+| Session refresh | IP | 300 in 15 min |
+| Upload links | user | 200 an hour |
+| New draft leases | owner | 30 an hour |
+
+Limits are by IP, so `trust proxy` (`app.ts`) must match the proxies in front of the server, or every user would share one IP.
+
 ## Logging
 
 The API, the worker and scripts log structured JSON with [pino](https://getpino.io) (`lib/logger.ts`), one object per line on stdout, which Render shows in its Logs tab and log platforms (Grafana Loki, Better Stack, Datadog) can ingest as is.
