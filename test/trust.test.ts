@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../lib/prisma";
+import { storage } from "../lib/storage";
 import { expireDocuments, trimStoredPans } from "../modules/kyc/service";
 import { runDueSchedules } from "../modules/reports/admin-reports";
 import { revealDueReviews } from "../modules/reviews/routes";
@@ -403,7 +404,7 @@ describe("Phase 5 agreement, owner income report and admin reports", () => {
   it("generates the agreement on acceptance for both sides", async () => {
     const { owner, tenant, lease: l } = await lease();
     const row = await prisma.lease.findUniqueOrThrow({ where: { id: l.id } });
-    expect(row.agreementKey).toBe(`agreements/${l.id}.pdf`);
+    expect(row.agreementKey).toMatch(new RegExp(`^agreements/${l.id}/[0-9a-f-]{36}\\.pdf$`));
     for (const who of [owner, tenant]) {
       const r = await api().get(`/leases/${l.id}/agreement`).set(auth(who));
       expect(r.status).toBe(200);
@@ -412,6 +413,21 @@ describe("Phase 5 agreement, owner income report and admin reports", () => {
       expect((file.body as Buffer).subarray(0, 4).toString()).toBe("%PDF");
     }
     expect((await api().get(`/leases/${l.id}/agreement`).set(auth(await signup("OWNER")))).status).toBe(404);
+  });
+
+  it("moves an agreement stored at the old guessable key to a random key", async () => {
+    const { owner, lease: l } = await lease();
+    const legacy = `agreements/${l.id}.pdf`;
+    const current = (await prisma.lease.findUniqueOrThrow({ where: { id: l.id } })).agreementKey!;
+    await storage.write(legacy, Buffer.from("%PDF-old"), "application/pdf");
+    await prisma.lease.update({ where: { id: l.id }, data: { agreementKey: legacy } });
+    const r = await api().get(`/leases/${l.id}/agreement`).set(auth(owner));
+    expect(r.status).toBe(200);
+    const key = (await prisma.lease.findUniqueOrThrow({ where: { id: l.id } })).agreementKey!;
+    expect(key).not.toBe(legacy);
+    expect(key).not.toBe(current);
+    expect(key).toMatch(new RegExp(`^agreements/${l.id}/[0-9a-f-]{36}\\.pdf$`));
+    expect(await storage.head(legacy)).toBeNull();
   });
 
   it("owner income report as JSON and CSV", async () => {

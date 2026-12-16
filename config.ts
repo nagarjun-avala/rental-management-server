@@ -19,6 +19,12 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().optional().transform((v) => v || undefined),
   S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   S3_PUBLIC_BASE_URL: z.string().optional().transform((v) => v || undefined),
+  /**
+   * Bucket for files anyone may see (property photos), served at S3_PUBLIC_BASE_URL. Everything else (KYC documents,
+   * payment proofs, repair bills, inspection photos, agreements, reports) stays in S3_BUCKET, which must not be public.
+   * Empty: photos stay in S3_BUCKET as before, so S3_BUCKET is public and so are the private files in it (a warning is logged).
+   */
+  S3_PUBLIC_BUCKET: z.string().optional().transform((v) => v || undefined),
   // Phase 2: payments and billing
   /** "none": no online checkout; tenants pay owners directly (UPI to the owner's UPI ID, cash, bank) and owners confirm. */
   PAYMENT_GATEWAY: z.enum(["mock", "razorpay", "none"]).default("mock"),
@@ -116,6 +122,14 @@ if (parsed.data.NODE_ENV === "production" && parsed.data.PAYMENT_GATEWAY === "mo
 if (parsed.data.PAYMENT_GATEWAY === "razorpay" && (!parsed.data.RAZORPAY_KEY_ID || !parsed.data.RAZORPAY_KEY_SECRET || !parsed.data.RAZORPAY_WEBHOOK_SECRET)) {
   logger.fatal("PAYMENT_GATEWAY=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.");
   process.exit(1);
+}
+
+if (parsed.data.STORAGE_DRIVER === "s3" && parsed.data.S3_PUBLIC_BASE_URL && !parsed.data.S3_PUBLIC_BUCKET) {
+  // Not fatal so an existing deploy keeps starting; see README "Cloudflare R2 setup" for the two-bucket layout.
+  logger.warn(
+    "S3_PUBLIC_BASE_URL is set but S3_PUBLIC_BUCKET is not: if S3_BUCKET is public, KYC documents, payment proofs and agreements are public too. " +
+      "Move property photos to a separate public bucket (S3_PUBLIC_BUCKET) and turn off public access on S3_BUCKET.",
+  );
 }
 
 const emailDriver = parsed.data.EMAIL_DRIVER ?? (parsed.data.SMTP_HOST ? "smtp" : parsed.data.RESEND_API_KEY ? "resend" : "none");
