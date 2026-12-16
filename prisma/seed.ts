@@ -3,6 +3,7 @@
  * Local development only. Production uses its own minimal seed, which is not in git.
  */
 import "./seed-env"; // keep first: turns email off before config loads
+import "./seed-guard"; // refuses production and remote databases (known demo passwords)
 import bcrypt from "bcryptjs";
 import { refreshHomeRatings } from "../modules/reviews/routes";
 import { PaymentMethod, PrismaClient, type Role } from "../generated/prisma/client";

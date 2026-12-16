@@ -50,7 +50,7 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run db:prepush:start` | Same, from the compiled build, for Render's start command |
 | `npm run db:safeguards` | Apply `prisma/safeguards.sql` (reads `.env` if present). Safe to run again |
 | `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
-| `npm run db:seed` | Load demo data |
+| `npm run db:seed` | Load demo data (known passwords, including a demo super admin). Refuses `NODE_ENV=production` and any non-local `DATABASE_URL`; set `ALLOW_DEMO_SEED=yes` to seed a throwaway remote database on purpose |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
 | `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
@@ -67,7 +67,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `PORT` | `4000` | |
 | `DATABASE_URL` | (required) | e.g. `postgresql://homeledger:homeledger@localhost:5432/homeledger` |
 | `CORS_ORIGINS` | the three local app URLs | Comma separated browser origins |
-| `JWT_ACCESS_SECRET` | (required) | At least 32 characters |
+| `JWT_ACCESS_SECRET` | (required) | At least 32 random characters (`openssl rand -base64 48`). In production the server refuses to start with the `.env.example` placeholder or another obviously weak value; the same applies to `ADMIN_2FA_ENCRYPTION_KEY` |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token life (15 min) |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token life |
 | `PUBLIC_API_URL` | `http://localhost:4000` | Used for local upload/download links |
