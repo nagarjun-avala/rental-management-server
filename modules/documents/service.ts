@@ -2,6 +2,7 @@
  * Phase 5 documents: the rental agreement PDF (generated when the tenant accepts, stored at leases.agreementKey),
  * monthly rent receipts and the annual rent statement (HRA proof), and the owner's income report.
  */
+import crypto from "node:crypto";
 import { fyLabel, fyOf, lateFeeTermsText, fyRange, HRA_PAN_THRESHOLD_PAISE, type OwnerIncomeReportDTO, type OwnerIncomeRow, type ReceiptDTO, type ReceiptListDTO } from "../../contracts";
 import { addDays, daysBetween, istToday, maxDate, minDate } from "../../lib/dates";
 import { logger } from "../../lib/logger";
@@ -85,9 +86,14 @@ async function agreementPdf(leaseId: string) {
 export async function generateAgreement(leaseId: string) {
   try {
     const buf = await agreementPdf(leaseId);
-    const key = `agreements/${leaseId}.pdf`;
+    // Unguessable, so knowing a lease ID is never enough to reach its agreement.
+    const key = `agreements/${leaseId}/${crypto.randomUUID()}.pdf`;
+    const before = await prisma.lease.findUnique({ where: { id: leaseId }, select: { agreementKey: true } });
     await storage.write(key, buf, "application/pdf");
     await prisma.lease.update({ where: { id: leaseId }, data: { agreementKey: key } });
+    if (before?.agreementKey && before.agreementKey !== key) {
+      await storage.remove(before.agreementKey).catch((err) => logger.warn({ err, leaseId }, "Old agreement PDF not removed"));
+    }
     return key;
   } catch (err) {
     logger.warn({ err, leaseId }, "Agreement PDF not generated");

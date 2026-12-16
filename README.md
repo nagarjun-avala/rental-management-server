@@ -55,6 +55,7 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
 | `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
 | `npm run admin:2fa:reset -- <email>` | Break-glass: switch off an admin's two-factor sign-in from the shell (`admin:2fa:reset:start` from the build, e.g. Render shell). Audited and emailed |
+| `npm run storage:copy-photos` | One-off: copy property photos from `S3_BUCKET` to `S3_PUBLIC_BUCKET` (`storage:copy-photos:start` from the build). See [Storage buckets](#storage-buckets) |
 
 ## Environment
 
@@ -75,7 +76,8 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `S3_BUCKET`, `S3_REGION` | `homeledger`, `ap-south-1` | |
 | `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | empty, `false` | Set for MinIO or R2 |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | empty | |
-| `S3_PUBLIC_BASE_URL` | empty | CDN or bucket URL; empty means presigned GET URLs |
+| `S3_PUBLIC_BASE_URL` | empty | Public URL of `S3_PUBLIC_BUCKET` (r2.dev or a custom domain). Only property photos get these links; every other file gets a short presigned link. Empty: photos get presigned links too |
+| `S3_PUBLIC_BUCKET` | empty | Bucket for property photos only (`properties/...`). Set it whenever `S3_PUBLIC_BASE_URL` is set, and keep `S3_BUCKET` private. See [Storage buckets](#storage-buckets) |
 | `PAYMENT_GATEWAY` | `mock` | `none` (no online checkout: tenants pay the owner's UPI ID or directly, attach a receipt, owner confirms), `mock` (development only, refused in production) or `razorpay` (needs Route) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | empty | Test or live keys from the Razorpay Dashboard. Required with `razorpay` |
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Secret set on the webhook in the Razorpay Dashboard. Required with `razorpay` |
@@ -100,6 +102,23 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CACHE_SCORE_TTL_SECONDS` | `60` | HomeTrust score reads. `0` turns this cache off |
 | `LOG_PRETTY` | on in development | Colored, readable lines in development (needs the `pino-pretty` devDependency). Set `false` to get raw JSON lines in development too. `NO_COLOR=1` keeps the readable format without colors |
 | `LOG_SERVICE` | `homeledger-api` / `homeledger-worker` | The `service` field on every log line |
+
+
+## Storage buckets
+
+Use two buckets in production:
+
+- `S3_BUCKET` (private): KYC documents, payment proofs, repair bills, inspection and ticket photos, rental agreements and admin report CSVs. Turn **off** public access (in R2: the bucket, Settings, Public access: no r2.dev URL and no custom domain). The API hands out 5 to 60 minute presigned links.
+- `S3_PUBLIC_BUCKET` (public): property photos only, served at `S3_PUBLIC_BASE_URL`.
+
+Moving an existing single-bucket setup:
+
+1. Create the public bucket, turn on its public URL, and give it the same CORS rules as `S3_BUCKET` (browsers upload photos straight to it).
+2. Set `S3_PUBLIC_BUCKET` and point `S3_PUBLIC_BASE_URL` at the new bucket's URL. Update the frontends' allowed image hosts if the host changes.
+3. Deploy, then run `npm run storage:copy-photos:start` in the Render shell. It copies `properties/` objects into the public bucket (safe to repeat).
+4. Check a listing page shows its photos, then turn off public access on `S3_BUCKET`. An unsigned GET of any object there should now return 403.
+
+Agreements used to be stored at `agreements/<leaseId>.pdf`. They are now stored under a random key and the old file is replaced the next time someone downloads the agreement.
 
 ## Email notifications
 
