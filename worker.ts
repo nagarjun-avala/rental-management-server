@@ -3,7 +3,8 @@
  * issue invoices, accrue late fees, expire abandoned checkouts) on BILLING_CRON in India time, and the
  * ticket response-time check (SLA_CRON, every 15 minutes), the nightly HomeTrust refresh (SCORE_CRON, 02:00), the Phase 5
  * trust job (TRUST_CRON: reveal sealed reviews, expire KYC documents) and scheduled admin reports (REPORT_CRON, hourly). Run one or more copies; BullMQ makes sure
- * each scheduled run is processed once. It also sends queued notification emails every minute (lib/email-outbox.ts).
+ * each scheduled run is processed once. Without a worker (Render free plan), a scheduler calls POST /cron/:task
+ * instead (modules/cron/routes.ts, .github/workflows/scheduled-jobs.yml); both run the tasks in jobs/tasks.ts. It also sends queued notification emails every minute (lib/email-outbox.ts).
  */
 import { Worker } from "bullmq";
 import { config } from "./config";
@@ -11,19 +12,7 @@ import { BILLING_QUEUE, DAILY_JOB, REPORT_JOB, SCORE_JOB, SLA_JOB, TRUST_JOB, bi
 import { startEmailSender } from "./lib/email-outbox";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/prisma";
-import { runBilling } from "./modules/billing/service";
-import { runTicketSla } from "./modules/maintenance/jobs";
-import { runScoreRefreshAll } from "./modules/scores/jobs";
-import { expireDocuments } from "./modules/kyc/service";
-import { runDueSchedules } from "./modules/reports/admin-reports";
-import { revealDueReviews } from "./modules/reviews/routes";
-
-/** Phase 5 daily trust job. */
-async function runTrustDaily() {
-  const revealed = await revealDueReviews();
-  const expired = await expireDocuments();
-  return { revealed, expired };
-}
+import { isTaskName, runTask } from "./jobs/tasks";
 
 async function main() {
   await billingQueue().upsertJobScheduler(
@@ -57,12 +46,8 @@ async function main() {
       const log = logger.child({ queue: BILLING_QUEUE, job: job.name, jobId: job.id, attempt: job.attemptsMade + 1 });
       const started = Date.now();
       log.info(`${job.name} started`);
-      const result =
-        job.name === SLA_JOB ? await runTicketSla()
-        : job.name === SCORE_JOB ? await runScoreRefreshAll()
-        : job.name === TRUST_JOB ? await runTrustDaily()
-        : job.name === REPORT_JOB ? await runDueSchedules()
-        : await runBilling();
+      // Same task code as the HTTP trigger (jobs/tasks.ts). Unknown names fall back to billing, as before.
+      const result = await runTask(isTaskName(job.name) ? job.name : DAILY_JOB);
       log.info({ result, durationMs: Date.now() - started }, `${job.name} finished`);
       return result;
     },
