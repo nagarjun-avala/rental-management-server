@@ -30,7 +30,10 @@ const pincode = z.string().regex(/^[1-9]\d{5}$/, "Enter a 6-digit PIN code");
 
 // ---------- Auth ----------
 /** Password rule for owner and tenant accounts (sign-up, reset, change). Admins need 12+ (adminPasswordRule). */
-export const passwordRule = z.string().min(8, "At least 8 characters").max(128, "At most 128 characters");
+/** bcrypt only reads the first 72 bytes, so longer passwords are refused rather than silently cut. */
+const BCRYPT_MAX = "Too long: at most 72 bytes (72 English letters, fewer in other scripts)";
+const fitsBcrypt = (s: string) => new TextEncoder().encode(s).length <= 72;
+export const passwordRule = z.string().min(8, "At least 8 characters").max(72, "At most 72 characters").refine(fitsBcrypt, BCRYPT_MAX);
 export const PASSWORD_MIN_LENGTH = 8;
 
 export const registerSchema = z.object({
@@ -365,7 +368,7 @@ export type AdminAuditQuery = z.infer<typeof adminAuditQuerySchema>;
 // ---------- Admin accounts ----------
 export const adminLoginSchema = loginSchema;
 
-export const adminPasswordRule = z.string().min(12, "At least 12 characters").max(128, "At most 128 characters");
+export const adminPasswordRule = z.string().min(12, "At least 12 characters").max(72, "At most 72 characters").refine(fitsBcrypt, BCRYPT_MAX);
 export const ADMIN_PASSWORD_MIN_LENGTH = 12;
 
 export const adminCreateSchema = z.object({

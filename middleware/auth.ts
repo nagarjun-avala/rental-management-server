@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import type { Role } from "../generated/prisma/client";
 import { forbidden, unauthorized } from "../lib/errors";
+import { prisma } from "../lib/prisma";
 import { verifyAccessToken, type AccessClaims } from "../lib/tokens";
 
 declare global {
@@ -18,28 +19,35 @@ function readToken(req: Request): string | null {
   return null;
 }
 
-/** Attaches req.auth if a valid token is present; never rejects. */
-export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+/** Verifies the token and checks the account can still be used (disabled or closed accounts lose access at once). */
+async function activeClaims(token: string): Promise<AccessClaims | null> {
+  let claims: AccessClaims;
+  try {
+    claims = verifyAccessToken(token);
+  } catch {
+    return null;
+  }
+  const u = await prisma.user.findUnique({ where: { id: claims.sub }, select: { isActive: true, closedAt: true } });
+  return u && u.isActive && !u.closedAt ? claims : null;
+}
+
+/** Attaches req.auth if a valid token for an active account is present; never rejects. */
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
   const token = readToken(req);
   if (token) {
-    try {
-      req.auth = verifyAccessToken(token);
-    } catch {
-      /* treat as anonymous */
-    }
+    const claims = await activeClaims(token);
+    if (claims) req.auth = claims;
   }
   next();
 }
 
-export function requireAuth(req: Request, _res: Response, next: NextFunction) {
+export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
   const token = readToken(req);
   if (!token) return next(unauthorized());
-  try {
-    req.auth = verifyAccessToken(token);
-    next();
-  } catch {
-    next(unauthorized("Session expired"));
-  }
+  const claims = await activeClaims(token);
+  if (!claims) return next(unauthorized("Session expired"));
+  req.auth = claims;
+  next();
 }
 
 /** Use after requireAuth. */

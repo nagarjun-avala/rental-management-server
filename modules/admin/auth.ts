@@ -24,6 +24,7 @@ import {
   type EmailChangeStatusDTO,
   type EmailChangedDTO,
 } from "../../contracts";
+import { adminCookiePath, clearScopedCookie, setScopedCookie } from "../../lib/cookies";
 import { emailEnabled } from "../../lib/mailer";
 import * as emailChange from "../auth/email-change";
 import { HttpError, badRequest, conflict, notFound, unauthorized } from "../../lib/errors";
@@ -102,11 +103,10 @@ async function issue(res: Response, admin: Admin, familyId: string, userAgent?: 
       expiresAt: new Date(Date.now() + config.REFRESH_TOKEN_TTL_DAYS * 86_400_000),
     },
   });
-  res.cookie(COOKIE, refreshToken, {
+  setScopedCookie(res, COOKIE, refreshToken, adminCookiePath(), {
     httpOnly: true,
     secure: config.isProd,
     sameSite: "strict",
-    path: "/",
     maxAge: config.REFRESH_TOKEN_TTL_DAYS * 86_400_000,
   });
   res.json({ accessToken: signAdminToken({ sub: admin.id, adminRole: admin.role }), admin: adminDTO(admin) });
@@ -158,12 +158,18 @@ adminAuthRouter.post("/login/2fa", limiter, async (req, res) => {
   if (input.code && !admin.totpSecret) throw twoFactorNeedsReset();
   const ok = input.code ? await useTotpCode(admin, input.code) : await useRecoveryCode(admin.id, input.recoveryCode!);
   if (!ok) {
-    const failures = admin.twoFactorFailures + 1;
-    const lock = failures >= TWO_FACTOR_MAX_FAILURES;
-    await prisma.admin.update({
+    // Atomic increment, so parallel wrong codes can't slip past the limit.
+    const { twoFactorFailures } = await prisma.admin.update({
       where: { id: admin.id },
-      data: lock ? { twoFactorFailures: 0, twoFactorLockedUntil: new Date(now.getTime() + TWO_FACTOR_LOCK_MINUTES * 60_000) } : { twoFactorFailures: failures },
+      data: { twoFactorFailures: { increment: 1 } },
+      select: { twoFactorFailures: true },
     });
+    if (twoFactorFailures >= TWO_FACTOR_MAX_FAILURES) {
+      await prisma.admin.update({
+        where: { id: admin.id },
+        data: { twoFactorFailures: 0, twoFactorLockedUntil: new Date(now.getTime() + TWO_FACTOR_LOCK_MINUTES * 60_000) },
+      });
+    }
     throw new HttpError(
       401,
       "INVALID_CODE",
@@ -193,7 +199,7 @@ adminAuthRouter.post("/refresh", async (req, res) => {
   checkHeader(req);
   const presented = req.cookies?.[COOKIE];
   const fail = () => {
-    res.clearCookie(COOKIE, { path: "/" });
+    clearScopedCookie(res, COOKIE, adminCookiePath());
     return unauthorized("Session expired");
   };
   if (!presented) throw fail();
@@ -220,7 +226,7 @@ adminAuthRouter.post("/logout", async (req, res) => {
     const row = await prisma.adminSession.findUnique({ where: { tokenHash: hashToken(presented) } });
     if (row) await prisma.adminSession.updateMany({ where: { familyId: row.familyId, revokedAt: null }, data: { revokedAt: new Date() } });
   }
-  res.clearCookie(COOKIE, { path: "/" });
+  clearScopedCookie(res, COOKIE, adminCookiePath());
   res.status(204).end();
 });
 
