@@ -18,6 +18,7 @@ import {
   type EmailChangeStatusDTO,
   type EmailChangedDTO,
 } from "../../contracts";
+import { clearScopedCookie, setScopedCookie, userCookiePath } from "../../lib/cookies";
 import { emailEnabled } from "../../lib/mailer";
 import { invalidateListings } from "../listings/cache";
 import { logger } from "../../lib/logger";
@@ -60,11 +61,10 @@ function appOf(req: Request): AppName {
 const cookieName = (app: AppName) => `hl_rt_${app}`;
 
 function setRefreshCookie(res: Response, app: AppName, token: string) {
-  res.cookie(cookieName(app), token, {
+  setScopedCookie(res, cookieName(app), token, userCookiePath(), {
     httpOnly: true,
     secure: config.isProd,
     sameSite: "lax",
-    path: "/",
     maxAge: config.REFRESH_TOKEN_TTL_DAYS * 86_400_000,
   });
 }
@@ -96,7 +96,7 @@ authRouter.post("/refresh", async (req, res) => {
   try {
     send(res, app, await auth.refresh(token, app, req.header("user-agent")));
   } catch (e) {
-    res.clearCookie(cookieName(app), { path: "/" });
+    clearScopedCookie(res, cookieName(app), userCookiePath());
     throw e;
   }
 });
@@ -104,7 +104,7 @@ authRouter.post("/refresh", async (req, res) => {
 authRouter.post("/logout", async (req, res) => {
   const app = appOf(req);
   await auth.logout(req.cookies?.[cookieName(app)]);
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 
@@ -162,7 +162,7 @@ authRouter.post("/me/close", limiter, requireAuth, async (req, res) => {
   const input = parse(closeAccountSchema, req.body);
   await privacy.closeAccount(me.sub, input.password, { app, ip: req.ip });
   req.log.info("Account closed by the user");
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 
@@ -233,7 +233,7 @@ authRouter.post("/password/reset", limiter, async (req, res) => {
   const input = parse(resetPasswordSchema, req.body);
   await password.resetPassword(input, app);
   // Every session was revoked, including any in this browser.
-  res.clearCookie(cookieName(app), { path: "/" });
+  clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
 

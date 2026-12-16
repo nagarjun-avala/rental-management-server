@@ -71,6 +71,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token life (15 min) |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token life |
 | `PUBLIC_API_URL` | `http://localhost:4000` | Used for local upload/download links |
+| `COOKIE_PATH_PREFIX` | `/api` | The path the browser apps reach this API under (their Next.js rewrite). Refresh cookies are scoped to `<prefix>/auth` and `<prefix>/admin/auth`. Set it to empty if a browser calls the API directly |
 | `STORAGE_DRIVER` | `local` | `local` (development only, refused in production) or `s3` |
 | `LOCAL_UPLOAD_DIR` | `.uploads` | Where the local driver writes |
 | `S3_BUCKET`, `S3_REGION` | `homeledger`, `ap-south-1` | |

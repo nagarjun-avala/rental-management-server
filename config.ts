@@ -11,6 +11,11 @@ const envSchema = z.object({
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   PUBLIC_API_URL: z.string().url().default("http://localhost:4000"),
+  /**
+   * Where browsers see this API. The three apps call it through a Next.js rewrite at /api, so the refresh cookies are
+   * scoped to /api/auth and /api/admin/auth and are not sent with any other request. Set "" if a browser calls the API directly.
+   */
+  COOKIE_PATH_PREFIX: z.string().regex(/^(\/[A-Za-z0-9_-]+)*$/, "COOKIE_PATH_PREFIX must look like /api or be empty").default("/api"),
   STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
   LOCAL_UPLOAD_DIR: z.string().default(".uploads"),
   S3_BUCKET: z.string().default("homeledger"),

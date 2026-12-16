@@ -46,3 +46,31 @@ describe("user routes accept only owner and tenant access tokens", () => {
     expect(res.body.items).toEqual([]);
   });
 });
+
+describe("account state and refresh cookies", () => {
+  beforeEach(resetDb);
+
+  it("a disabled or closed account loses access at once, not when its access token expires", async () => {
+    const t = await signup("TENANT");
+    expect((await api().get("/auth/me").set(bearer(t.token))).status).toBe(200);
+    await prisma.user.update({ where: { id: t.user.id }, data: { isActive: false } });
+    expect((await api().get("/auth/me").set(bearer(t.token))).status).toBe(401);
+    const o = await signup("OWNER");
+    await prisma.user.update({ where: { id: o.user.id }, data: { closedAt: new Date() } });
+    expect((await api().get("/leases").set(bearer(o.token))).status).toBe(401);
+  });
+
+  it("scopes refresh cookies to the auth routes and clears the old site-wide copy", async () => {
+    const t = await signup("TENANT");
+    const cookies = ([] as string[]).concat((await api().post("/auth/login").set("x-homeledger-app", "tenant").send({ email: t.email, password: "password123" })).headers["set-cookie"] ?? []);
+    expect(cookies.some((c) => /^hl_rt_tenant=[^;]+;.*Path=\/api\/auth/.test(c))).toBe(true);
+    expect(cookies.some((c) => /^hl_rt_tenant=;.*Path=\/;/.test(c))).toBe(true);
+    const { cookie } = await makeAdmin();
+    expect(cookie).toMatch(/Path=\/api\/admin\/auth/);
+  });
+
+  it("refuses passwords longer than bcrypt reads (72 bytes)", async () => {
+    const res = await api().post("/auth/register").set("x-homeledger-app", "tenant").send({ name: "Long Pass", email: "long@example.com", password: "पासवर्ड".repeat(5), role: "TENANT", acceptTerms: true, acceptPrivacy: true, acceptHomeTrust: true });
+    expect(res.status).toBe(400);
+  });
+});

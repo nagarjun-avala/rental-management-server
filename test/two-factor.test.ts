@@ -320,3 +320,14 @@ describe("super admin: temporary password", () => {
     expect(late.body.error.code).toBe("TEMPORARY_PASSWORD_EXPIRED");
   });
 });
+
+describe("admin two-factor lock under parallel guesses", () => {
+  it("locks after the limit even when wrong codes arrive at the same time", async () => {
+    const { admin } = await makeAdmin();
+    await prisma.admin.update({ where: { id: admin.id }, data: { totpEnabledAt: new Date(), totpSecret: encryptSecret(base32Encode(Buffer.alloc(20, 7))) } });
+    const t = (await login(admin.email)).body.challengeToken as string;
+    await Promise.all(Array.from({ length: TWO_FACTOR_MAX_FAILURES + 2 }, () => login2fa(t, { code: "000000" })));
+    const row = await prisma.admin.findUniqueOrThrow({ where: { id: admin.id } });
+    expect(row.twoFactorLockedUntil && row.twoFactorLockedUntil > new Date()).toBe(true);
+  });
+});
