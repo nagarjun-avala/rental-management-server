@@ -1,30 +1,67 @@
 /**
  * Rate limits (OWASP API4). Counters live in Redis when REDIS_URL is set, so they are shared by every instance and
- * survive Render's free-plan sleep; otherwise in this process's memory (development). If Redis is down, requests
- * pass (fail open, like lib/cache.ts) rather than locking everyone out. Limits are off in tests (NODE_ENV=test) unless
- * a test builds its own limiter.
+ * survive Render's free-plan sleep; otherwise in this process's memory (development). Limits are off in tests
+ * (NODE_ENV=test) unless a test builds its own limiter.
+ *
+ * While Redis is not usable (still connecting after a cold start, unreachable, wrong URL, a command timing out), each
+ * limiter counts in this process's memory instead, so limits stay on. That is logged once when it starts and once when
+ * Redis is back, never per request. Commands are never sent to a client that is not "ready": with enableOfflineQueue
+ * off, ioredis rejects them at once ("Stream isn't writeable"), which used to make every request skip the limit.
  */
 import type { Request } from "express";
-import rateLimit, { type IncrementResponse, type Options, type Store } from "express-rate-limit";
+import rateLimit, { type IncrementResponse, MemoryStore, type Options, type Store } from "express-rate-limit";
 import Redis from "ioredis";
 import { config } from "../config";
 import { logger } from "./logger";
 
 const log = logger.child({ component: "rate-limit" });
 
+/** Where REDIS_URL points, without the password, for log lines. */
+export function describeRedisUrl(url: string) {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname, port: Number(u.port || 6379), tls: u.protocol === "rediss:" };
+  } catch {
+    return { host: "(unparseable REDIS_URL)", port: 0, tls: false };
+  }
+}
+
+/** Shared health flag for every limiter on one client, so an outage is logged once, not once per limiter. */
+class RedisHealth {
+  usingFallback = false;
+  constructor(private readonly target: ReturnType<typeof describeRedisUrl>) {}
+  fallback(reason: string, err?: unknown) {
+    if (this.usingFallback) return;
+    this.usingFallback = true;
+    log.warn({ err, redis: this.target, reason }, "Redis not usable for rate limits; counting in this process's memory until it is back");
+  }
+  recovered() {
+    if (!this.usingFallback) return;
+    this.usingFallback = false;
+    log.info({ redis: this.target }, "Redis is back; rate limits are shared again");
+  }
+}
+
 let client: Redis | null | undefined;
+let health: RedisHealth | null = null;
 function redis(): Redis | null {
   if (client !== undefined) return client;
   const url = process.env.REDIS_URL?.trim();
   if (!url || config.NODE_ENV === "test") return (client = null);
-  client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout: 250, connectTimeout: 2000, retryStrategy: (n) => Math.min(n * 500, 30_000) });
-  let healthy = true;
-  client.on("error", (err) => {
-    if (healthy) log.warn({ err }, "Redis unavailable for rate limits; requests pass until it is back");
-    healthy = false;
-  });
+  const target = describeRedisUrl(url);
+  if (config.NODE_ENV === "production" && ["localhost", "127.0.0.1", "::1"].includes(target.host)) {
+    log.warn({ redis: target }, "REDIS_URL points at localhost in production; set it to your Redis service's URL");
+  }
+  health = new RedisHealth(target);
+  // rediss:// turns TLS on in ioredis. No offline queue: we check "ready" ourselves and fall back to memory.
+  client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout: 250, connectTimeout: 5000, retryStrategy: (n) => Math.min(n * 500, 30_000) });
+  const h = health;
+  client.on("error", (err) => h.fallback("connection error", err));
+  let connectedOnce = false;
   client.on("ready", () => {
-    healthy = true;
+    h.recovered();
+    if (!connectedOnce) log.info({ redis: target }, "Redis connected for rate limits");
+    connectedOnce = true;
   });
   return client;
 }
@@ -56,6 +93,60 @@ export class RedisWindowStore implements Store {
   }
 }
 
+/**
+ * Redis counters while the client is ready, this process's memory otherwise (see the note at the top). Decrements
+ * (skipSuccessfulRequests) go to whichever side is in use at that moment; right after a switch that can be off by one.
+ */
+export class FallbackStore implements Store {
+  localKeys = false;
+  private readonly memory = new MemoryStore();
+  constructor(
+    private readonly client: Redis,
+    private readonly redisStore: RedisWindowStore,
+    private readonly health: { fallback(reason: string, err?: unknown): void; recovered(): void },
+  ) {}
+  get prefix() {
+    return this.redisStore.prefix;
+  }
+  init(options: Options) {
+    this.redisStore.init(options);
+    this.memory.init(options);
+  }
+  private ready() {
+    return this.client.status === "ready";
+  }
+  async increment(key: string): Promise<IncrementResponse> {
+    if (this.ready()) {
+      try {
+        const res = await this.redisStore.increment(key);
+        this.health.recovered();
+        return res;
+      } catch (err) {
+        this.health.fallback("command failed", err);
+      }
+    } else if (!["wait", "connecting", "connect"].includes(this.client.status)) {
+      // Still on the first connect (just after a cold start) is normal and not logged; if it fails, "error" logs it.
+      this.health.fallback(`client ${this.client.status}`);
+    }
+    return this.memory.increment(key);
+  }
+  async decrement(key: string) {
+    if (!this.ready()) return this.memory.decrement(key);
+    try {
+      await this.redisStore.decrement(key);
+    } catch {
+      // A missed decrement only means one extra counted request until the window ends.
+    }
+  }
+  async resetKey(key: string) {
+    await this.memory.resetKey(key);
+    if (this.ready()) await this.redisStore.resetKey(key).catch(() => undefined);
+  }
+  shutdown() {
+    this.memory.shutdown();
+  }
+}
+
 export interface LimiterOptions {
   windowMs: number;
   limit: number;
@@ -75,11 +166,11 @@ export function limiter(name: string, o: LimiterOptions) {
     limit: config.NODE_ENV === "test" && !o.enforceInTests ? 1_000_000 : o.limit,
     standardHeaders: "draft-8",
     legacyHeaders: false,
-    passOnStoreError: true,
+    passOnStoreError: true, // FallbackStore does not throw; this only guards against a bug in it.
     skipSuccessfulRequests: o.skipSuccessfulRequests ?? false,
     ...(o.skip ? { skip: o.skip } : {}),
     ...(o.keyGenerator ? { keyGenerator: o.keyGenerator } : {}),
-    ...(r ? { store: new RedisWindowStore(r, `hl:rl:${name}:`) } : {}),
+    ...(r && health ? { store: new FallbackStore(r, new RedisWindowStore(r, `hl:rl:${name}:`), health) } : {}),
     message: { error: { code: "RATE_LIMITED", message: o.message ?? "Too many requests. Try again in a few minutes." } },
   });
 }
