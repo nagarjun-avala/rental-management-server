@@ -52,6 +52,7 @@ Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledg
 | `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
 | `npm run db:seed` | Load demo data (known passwords, including a demo super admin). Refuses `NODE_ENV=production` and any non-local `DATABASE_URL`; set `ALLOW_DEMO_SEED=yes` to seed a throwaway remote database on purpose |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
+| `POST /cron/:task` | Runs one worker task over HTTP when there is no worker (Render free plan). Off unless `CRON_SECRET` is set; called by `.github/workflows/scheduled-jobs.yml`. See "Scheduled jobs without a worker" |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
 | `npm run billing:run [YYYY-MM-DD]` | One billing run now, without Redis |
 | `npm run admin:2fa:reset -- <email>` | Break-glass: switch off an admin's two-factor sign-in from the shell (`admin:2fa:reset:start` from the build, e.g. Render shell). Audited and emailed |
@@ -86,6 +87,7 @@ All variables are validated at start-up (`src/config.ts`); the server exits with
 | `CHECKOUT_TTL_MINUTES` | `30` | An unfinished checkout is abandoned after this |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ (worker), and the read cache when set (see [Caching](#caching)) |
 | `BILLING_CRON` | `30 0 * * *` | Daily billing time, cron syntax, Asia/Kolkata |
+| `CRON_SECRET` | (empty) | Bearer secret for `POST /cron/:task`, 32+ characters (`openssl rand -hex 32`). Empty turns the endpoint off |
 | `ADMIN_2FA_ENCRYPTION_KEY` | derived from `JWT_ACCESS_SECRET` | Encrypts admins' two-factor secrets (32+ characters). Set it so rotating `JWT_ACCESS_SECRET` doesn't switch off everyone's 2FA. Changing it later switches off 2FA for every admin |
 | `PAN_HASH_KEY` | derived from `JWT_ACCESS_SECRET` | Keys the tenant PAN hash that spots one PAN on two accounts (32+ characters). Only hashes are stored, so set it once to the **current** `JWT_ACCESS_SECRET` value; after that `JWT_ACCESS_SECRET` can be rotated without losing matches |
 | `LINK_SIGNING_KEY` | derived from `JWT_ACCESS_SECRET` | Signs password-reset, email-change and unsubscribe links (32+ random characters). Changing it only expires links already sent |
@@ -328,3 +330,14 @@ How the money works, the ledger accounts and the Razorpay setup are in [docs/pha
 - KYC is a manual admin queue (`/admin/kyc`, permissions `kyc.read` / `kyc.manage`). Files live under `kyc/<userId>/` in private storage and open through 5-minute signed links. Aadhaar is stored as the last 4 digits only. `modules/kyc/provider.ts` is the hook for a future DigiLocker or Aadhaar e-KYC provider (`KYC_PROVIDER`); it uses the same decision path as admins.
 - PDFs are made with pdfkit (agreement on lease acceptance, receipts and statements on request). Admin reports write CSVs under `reports/`; schedules run from the worker (`REPORT_CRON`). Email delivery of schedules and reference requests is not wired yet.
 - Worker adds `trust-daily` (`TRUST_CRON`: expire KYC documents, reveal reviews whose window closed) and `report-schedule` (`REPORT_CRON`).
+
+## Scheduled jobs without a worker
+
+The daily jobs (billing: invoices, late fees, rent reminders, ending leases; trust: review reveal, KYC expiry; HomeTrust refresh; ticket response times; scheduled admin reports) normally run in `npm run worker` on BullMQ schedules. On a host with no worker process (Render's free plan), the GitHub Actions workflow `.github/workflows/scheduled-jobs.yml` calls the API instead:
+
+- `POST /cron/<task>` with `Authorization: Bearer $CRON_SECRET`. Tasks: `daily-billing`, `trust-daily`, `score-nightly`, `ticket-sla`, `report-schedule`, `send-emails` (defined once in `jobs/tasks.ts`, shared with the worker).
+- 00:30 IST: billing, trust, HomeTrust, emails; 06:30 IST: the same again as a backstop; hourly at :05: ticket response times and admin reports. Run any task by hand from the Actions tab (Scheduled jobs, Run workflow).
+- The workflow first polls `/health` so a sleeping instance can wake up, then runs each task in the request and fails if one fails.
+- Every task is idempotent, so a repeated, overlapping (409) or late run does no harm, and a missed day is caught up by the next billing run (it issues every invoice due up to today).
+
+Setup: set `CRON_SECRET` on the server, and repository secrets `CRON_API_URL` (public API URL) and `CRON_SECRET` (same value). Once a real worker runs, unset `CRON_SECRET` and delete the workflow; nothing else changes.
