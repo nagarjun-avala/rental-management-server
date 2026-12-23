@@ -1,23 +1,23 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import rateLimit from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import { STEP_UP_CODE_REQUIRED, adminStepUpSchema } from "../../contracts";
-import { config } from "../../config";
 import { HttpError, badRequest } from "../../lib/errors";
 import { parse } from "../../lib/http";
+import { limiter } from "../../lib/rate-limit";
 import { prisma } from "../../lib/prisma";
 import { currentAdmin } from "./guard";
 import { useAnyCode } from "./two-factor";
 
-/** Wrong passwords or codes on team actions, per admin: 10 per 15 minutes (successful checks don't count). */
-const stepUpLimiter = rateLimit({
+/**
+ * Wrong passwords or codes on team actions, per admin: 10 per 15 minutes (successful checks don't count).
+ * Counted in Redis like the other limits, so it is shared and survives Render's free-plan sleep.
+ */
+const stepUpLimiter = limiter("step-up", {
   windowMs: 15 * 60_000,
-  limit: config.NODE_ENV === "test" ? 10_000 : 10,
+  limit: 10,
   skipSuccessfulRequests: true,
   keyGenerator: (req) => `step-up:${req.admin?.id ?? "anonymous"}`,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: { error: { code: "RATE_LIMITED", message: "Too many attempts. Try again in a few minutes." } },
+  message: "Too many attempts. Try again in a few minutes.",
 });
 
 async function checkStepUp(req: Request) {
