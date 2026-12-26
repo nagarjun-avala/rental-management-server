@@ -36,6 +36,18 @@ The schema is synced with `prisma db push` (there is no `prisma/migrations`). `d
 
 Seeded logins (password `password123`): `owner@homeledger.dev`, `tenant@homeledger.dev` and `asha@homeledger.dev` (tenants with five and two months of rent history), `manoj@homeledger.dev` (tenant), `kavya@homeledger.dev` (one email with both a tenant account and an owner account: sign in to each app separately), and admins `admin@`, `trust@`, `support@`, `finance@homeledger.dev` (two-factor off). The seed never sends email, whatever `EMAIL_DRIVER` is set to.
 
+### Docker image
+
+`Dockerfile` builds the API image (multi-stage, runs as the `node` user). On start, `docker/entrypoint.sh` does what the Render start command does: pre-push SQL, `prisma db push`, safeguards, then `node dist/server.js`. Set `SKIP_DB_SYNC=1` to skip the schema sync (worker, extra API containers).
+
+```bash
+docker build -t homeledger-server .
+docker run --env-file .env -p 4000:4000 homeledger-server          # API
+docker run --env-file .env -e SKIP_DB_SYNC=1 homeledger-server node dist/worker.js   # worker
+```
+
+The image sets `NODE_ENV=production`, so it needs the production settings (S3 storage, real secrets). For a local run pass `-e NODE_ENV=development -e LOG_PRETTY=false` (pino-pretty is a dev dependency). Inside a container, `DATABASE_URL` and `REDIS_URL` must use the database's host name, not `localhost`. Demo data needs dev tools: build `--target build` and run `npx tsx prisma/seed.ts` in it.
+
 ## Scripts
 
 | Script | What it does |
