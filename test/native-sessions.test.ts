@@ -78,4 +78,15 @@ describe("native app sessions (X-HomeLedger-Client: native)", () => {
     const after = await api().post("/auth/refresh").set(NATIVE).send({ refreshToken: res.body.refreshToken });
     expect(after.status).toBe(200);
   });
+
+  it("allows the mobile app's header in CORS preflights (Expo web preview)", async () => {
+    const res = await api()
+      .options("/auth/login")
+      .set("Origin", "http://localhost:8081")
+      .set("Access-Control-Request-Method", "POST")
+      .set("Access-Control-Request-Headers", "content-type,x-homeledger-app,x-homeledger-client");
+    expect(res.status).toBe(204);
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:8081");
+    expect(String(res.headers["access-control-allow-headers"]).toLowerCase()).toContain("x-homeledger-client");
+  });
 });

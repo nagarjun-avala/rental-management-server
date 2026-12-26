@@ -182,11 +182,12 @@ if (parsed.data.NODE_ENV === "production" && (emailDriver === "smtp" || emailDri
 
 /**
  * CORS (audit L7). The web apps call the API through their own /api rewrite, so browsers rarely need CORS at all.
+ * The mobile app's web preview (Expo, localhost:8081) calls the API directly, so it is in the dev defaults.
  * In production only https origins are allowed: localhost, plain http and "*" entries are dropped with a warning,
  * and an unset CORS_ORIGINS means no cross-origin browser calls (instead of the localhost defaults).
  */
 export function corsOriginsFor(raw: string | undefined, isProd: boolean): string[] {
-  const list = (raw ?? (isProd ? "" : "http://localhost:3000,http://localhost:3001,http://localhost:3002")).split(",").map((s) => s.trim()).filter(Boolean);
+  const list = (raw ?? (isProd ? "" : "http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:8081")).split(",").map((s) => s.trim()).filter(Boolean);
   if (!isProd) return list;
   const kept = list.filter((o) => /^https:\/\/[^*/\s]+$/.test(o) && !/^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
   const dropped = list.filter((o) => !kept.includes(o));

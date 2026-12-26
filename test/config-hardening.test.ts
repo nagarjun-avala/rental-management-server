@@ -5,7 +5,7 @@ import { REDACT_PATHS } from "../lib/logger";
 
 describe("CORS origins", () => {
   it("keeps the local defaults outside production", () => {
-    expect(corsOriginsFor(undefined, false)).toEqual(["http://localhost:3000", "http://localhost:3001", "http://localhost:3002"]);
+    expect(corsOriginsFor(undefined, false)).toEqual(["http://localhost:3000", "http://localhost:3001", "http://localhost:3002", "http://localhost:8081"]);
   });
   it("keeps only https hosts in production and has no default", () => {
     expect(corsOriginsFor(undefined, true)).toEqual([]);
