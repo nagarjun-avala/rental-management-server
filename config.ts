@@ -123,6 +123,14 @@ const envSchema = z.object({
   CACHE_SEARCH_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
   CACHE_LISTING_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
   CACHE_SCORE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
+  /**
+   * Push notifications to the mobile apps through Expo's push service (lib/push.ts). "auto" sends everywhere but
+   * tests; "none" turns pushes off (phones still register). EXPO_ACCESS_TOKEN is only needed if "enhanced push
+   * security" is turned on for the Expo project.
+   */
+  PUSH_DRIVER: z.enum(["auto", "expo", "none"]).default("auto").or(z.literal("").transform(() => "auto" as const)),
+  EXPO_ACCESS_TOKEN: z.string().optional().transform((v) => v || undefined),
+  EXPO_PUSH_URL: z.string().url().default("https://exp.host/--/api/v2/push/send"),
   /** pino level. lib/logger.ts reads it at startup; listed here so a typo fails fast. */
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).optional(),
 });
