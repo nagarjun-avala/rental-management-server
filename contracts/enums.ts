@@ -209,6 +209,13 @@ export type AppName = (typeof APPS)[number];
 /** The admin console sends X-HomeLedger-App: admin on its own /admin/auth routes. */
 export const ADMIN_APP = "admin";
 export const APP_HEADER = "x-homeledger-app";
+/**
+ * The mobile apps send X-HomeLedger-Client: native. They have no cookie jar they can rely on, so the refresh token
+ * comes back in the JSON body and goes up in the body of /auth/refresh, /auth/logout and /auth/password/change.
+ * Native refresh never reads the cookie, so a browser session can't be turned into a readable token.
+ */
+export const CLIENT_HEADER = "x-homeledger-client";
+export const NATIVE_CLIENT = "native";
 
 // ---------- Admin roles and permissions ----------
 export const ADMIN_ROLES = ["SUPER_ADMIN", "TRUST_SAFETY", "SUPPORT", "FINANCE"] as const;

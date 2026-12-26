@@ -5,6 +5,8 @@ import {
   NOTIFICATION_CATEGORY_INFO,
   notificationPreferencesInputSchema,
   notificationsReadSchema,
+  pushDeviceRemoveSchema,
+  pushDeviceSchema,
   type NotificationCategory,
   type NotificationListDTO,
   type NotificationPreferencesDTO,
@@ -12,6 +14,7 @@ import {
 import { emailEnabled } from "../../lib/mailer";
 import { parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
+import { MAX_DEVICES_PER_USER } from "../../lib/push";
 import { authUser, requireAuth } from "../../middleware/auth";
 
 export const notificationsRouter = Router();
@@ -35,6 +38,29 @@ notificationsRouter.post("/read", async (req, res) => {
   const { ids, all } = parse(notificationsReadSchema, req.body ?? {});
   const r = await prisma.notification.updateMany({ where: { userId: me.sub, readAt: null, ...(all ? {} : { id: { in: ids ?? [] } }) }, data: { readAt: new Date() } });
   res.json({ marked: r.count });
+});
+
+// ---------- Push devices (mobile apps) ----------
+/** This phone gets the signed-in account's notifications as pushes. A token used by another account moves here. */
+notificationsRouter.post("/devices", async (req, res) => {
+  const me = authUser(req);
+  const { token, platform } = parse(pushDeviceSchema, req.body ?? {});
+  await prisma.pushDevice.upsert({
+    where: { token },
+    create: { token, platform, userId: me.sub },
+    update: { platform, userId: me.sub, lastSeenAt: new Date() },
+  });
+  const extra = await prisma.pushDevice.findMany({ where: { userId: me.sub }, orderBy: { lastSeenAt: "desc" }, skip: MAX_DEVICES_PER_USER, select: { id: true } });
+  if (extra.length) await prisma.pushDevice.deleteMany({ where: { id: { in: extra.map((d) => d.id) } } });
+  res.status(204).end();
+});
+
+/** Stop pushes to this phone (signing out, or notifications turned off). */
+notificationsRouter.delete("/devices", async (req, res) => {
+  const me = authUser(req);
+  const { token } = parse(pushDeviceRemoveSchema, req.body ?? {});
+  await prisma.pushDevice.deleteMany({ where: { token, userId: me.sub } });
+  res.status(204).end();
 });
 
 // ---------- Email preferences ----------

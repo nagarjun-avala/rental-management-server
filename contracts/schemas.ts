@@ -53,6 +53,10 @@ export const loginSchema = z.object({
 });
 export type LoginInput = z.infer<typeof loginSchema>;
 
+/** Body of /auth/refresh and /auth/logout from a native client; optional `refreshToken` on /auth/password/change. */
+export const nativeRefreshSchema = z.object({ refreshToken: z.string().min(20).max(512) });
+export type NativeRefreshInput = z.infer<typeof nativeRefreshSchema>;
+
 /** POST /auth/password/forgot. Always answers 202 with the same body, whether or not the email has an account. */
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),

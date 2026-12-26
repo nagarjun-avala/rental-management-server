@@ -3,7 +3,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import helmet from "helmet";
 import { config } from "./config";
-import { APP_HEADER } from "./contracts";
+import { APP_HEADER, CLIENT_HEADER } from "./contracts";
 import { globalLimiter } from "./lib/rate-limit";
 import { jsonReplacer } from "./lib/serialize";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
@@ -47,7 +47,7 @@ export function createApp() {
     cors({
       origin: config.corsOrigins,
       credentials: true,
-      allowedHeaders: ["Content-Type", "Authorization", APP_HEADER, REQUEST_ID_HEADER],
+      allowedHeaders: ["Content-Type", "Authorization", APP_HEADER, CLIENT_HEADER, REQUEST_ID_HEADER],
       exposedHeaders: [REQUEST_ID_HEADER],
     }),
   );
