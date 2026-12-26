@@ -1,0 +1,21 @@
+# Keep the build context small and secrets out of the image.
+node_modules
+dist
+generated
+.env
+.env.*
+!.env.example
+.git
+.github
+.agents
+.claude
+.windsurf
+.vitest
+.uploads
+.uploads-test
+coverage
+*.log
+Dockerfile
+.dockerignore
+docker-compose*.yml
+README.md
