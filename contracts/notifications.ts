@@ -68,3 +68,16 @@ export const notificationPreferencesInputSchema = z.object({
   email: z.partialRecord(z.enum(NOTIFICATION_CATEGORIES), z.boolean()),
 });
 export type NotificationPreferencesInput = z.infer<typeof notificationPreferencesInputSchema>;
+
+// ---------- Push notifications (mobile apps) ----------
+/** Expo push token, e.g. ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]. */
+const expoPushToken = z
+  .string()
+  .max(200)
+  .regex(/^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,}\]$/, "Not an Expo push token");
+export const PUSH_PLATFORMS = ["ios", "android"] as const;
+/** POST /notifications/devices: this phone gets the signed-in account's notifications as pushes. */
+export const pushDeviceSchema = z.object({ token: expoPushToken, platform: z.enum(PUSH_PLATFORMS) });
+export type PushDeviceInput = z.infer<typeof pushDeviceSchema>;
+/** DELETE /notifications/devices: stop pushes to this phone (sign out, or notifications turned off). */
+export const pushDeviceRemoveSchema = z.object({ token: expoPushToken });

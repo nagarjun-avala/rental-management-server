@@ -130,6 +130,7 @@ model User {
   expenses        RepairExpense[]          @relation("ExpenseTenant")
   notifications   Notification[]
   notifPrefs      NotificationPreference[]
+  pushDevices     PushDevice[]
   emailDeliveries EmailDelivery[]
   scoreEvents     ScoreEvent[]
   scoreSnapshots  ScoreSnapshot[]
@@ -1189,6 +1190,23 @@ model Notification {
 
   @@index([userId, readAt, createdAt])
   @@map("notifications")
+}
+
+/// Phones signed in to the mobile apps, for push notifications (lib/push.ts sends through Expo's push service).
+/// One row per Expo push token; a token signing in to another account moves to that account.
+model PushDevice {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// ExponentPushToken[...]
+  token      String   @unique
+  /// ios | android
+  platform   String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("push_devices")
 }
 
 /// Per-user email switch for the optional notification categories (contracts/notifications.ts). No row = on.
