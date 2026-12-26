@@ -4,6 +4,8 @@ import { config } from "../../config";
 import {
   APPS,
   APP_HEADER,
+  CLIENT_HEADER,
+  NATIVE_CLIENT,
   changePasswordSchema,
   confirmEmailChangeSchema,
   emailChangeSchema,
@@ -11,6 +13,7 @@ import {
   giveConsentsSchema,
   closeAccountSchema,
   loginSchema,
+  nativeRefreshSchema,
   registerSchema,
   resetPasswordSchema,
   updateProfileSchema,
@@ -57,7 +60,25 @@ function setRefreshCookie(res: Response, app: AppName, token: string) {
   });
 }
 
-function send(res: Response, app: AppName, issued: { accessToken: string; refreshToken: string; user: unknown }, status = 200) {
+const isNative = (req: Request) => req.header(CLIENT_HEADER) === NATIVE_CLIENT;
+
+/**
+ * The refresh token this request presents: the body for native clients, the app's cookie for browsers.
+ * Never mixed, so a native-style request can't read a browser's cookie session back as JSON.
+ */
+function presentedRefreshToken(req: Request, app: AppName, required: boolean): string | undefined {
+  if (!isNative(req)) return req.cookies?.[cookieName(app)];
+  const token = (req.body as { refreshToken?: unknown } | undefined)?.refreshToken;
+  if (token === undefined && !required) return undefined;
+  return parse(nativeRefreshSchema, { refreshToken: token }).refreshToken;
+}
+
+function send(req: Request, res: Response, app: AppName, issued: { accessToken: string; refreshToken: string; user: unknown }, status = 200) {
+  if (isNative(req)) {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(status).json({ accessToken: issued.accessToken, refreshToken: issued.refreshToken, user: issued.user });
+    return;
+  }
   setRefreshCookie(res, app, issued.refreshToken);
   res.status(status).json({ accessToken: issued.accessToken, user: issued.user });
 }
@@ -65,24 +86,29 @@ function send(res: Response, app: AppName, issued: { accessToken: string; refres
 authRouter.post("/register", limiter, signupLimiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(registerSchema, req.body);
-  send(res, app, await auth.register(input, app, req.header("user-agent"), req.ip), 201);
+  send(req, res, app, await auth.register(input, app, req.header("user-agent"), req.ip), 201);
 });
 
 authRouter.post("/login", limiter, loginAccountLimiter, async (req, res) => {
   const app = appOf(req);
   const input = parse(loginSchema, req.body);
-  send(res, app, await auth.login(input, app, req.header("user-agent")));
+  send(req, res, app, await auth.login(input, app, req.header("user-agent")));
 });
 
 authRouter.post("/refresh", refreshLimiter, async (req, res) => {
   const app = appOf(req);
-  const token = req.cookies?.[cookieName(app)];
+  let token: string | undefined;
+  try {
+    token = presentedRefreshToken(req, app, true);
+  } catch {
+    token = undefined;
+  }
   if (!token) {
     res.status(401).json({ error: { code: "UNAUTHORIZED", message: "Session expired" } });
     return;
   }
   try {
-    send(res, app, await auth.refresh(token, app, req.header("user-agent")));
+    send(req, res, app, await auth.refresh(token, app, req.header("user-agent")));
   } catch (e) {
     clearScopedCookie(res, cookieName(app), userCookiePath());
     throw e;
@@ -91,7 +117,7 @@ authRouter.post("/refresh", refreshLimiter, async (req, res) => {
 
 authRouter.post("/logout", async (req, res) => {
   const app = appOf(req);
-  await auth.logout(req.cookies?.[cookieName(app)]);
+  await auth.logout(presentedRefreshToken(req, app, false));
   clearScopedCookie(res, cookieName(app), userCookiePath());
   res.status(204).end();
 });
@@ -224,6 +250,6 @@ authRouter.post("/password/change", limiter, requireAuth, async (req, res) => {
   const claims = authUser(req);
   if (claims.app !== app) throw badRequest(`Missing or invalid ${APP_HEADER} header`);
   const input = parse(changePasswordSchema, req.body);
-  await password.changePassword(claims.sub, input, req.cookies?.[cookieName(app)]);
+  await password.changePassword(claims.sub, input, presentedRefreshToken(req, app, false));
   res.status(204).end();
 });

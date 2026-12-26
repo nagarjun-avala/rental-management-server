@@ -45,6 +45,8 @@ export interface EmailChangedDTO {
 export interface AuthResponse {
   accessToken: string;
   user: UserDTO;
+  /** Only for native clients (X-HomeLedger-Client: native). Browsers get an httpOnly cookie instead. */
+  refreshToken?: string;
 }
 
 export interface PhotoDTO {
