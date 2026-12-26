@@ -16,6 +16,7 @@ import { adminScoresRouter } from "./scores";
 import { adminKycRouter } from "./kyc";
 import { adminReportsRouter } from "./reports";
 import { adminReviewsRouter } from "./reviews";
+import { adminSystemRouter } from "./system";
 import { istToday, monthStart, ym } from "../../lib/dates";
 
 /**
@@ -38,6 +39,8 @@ adminRouter.use("/scores", requirePermission("scores.read"), adminScoresRouter);
 adminRouter.use("/kyc", adminKycRouter);
 adminRouter.use("/reviews", adminReviewsRouter);
 adminRouter.use("/reports", requirePermission("reports.read"), adminReportsRouter);
+// Any signed-in admin: deployed versions for the console footer.
+adminRouter.use("/system", adminSystemRouter);
 
 const DAY = 86_400_000;
 

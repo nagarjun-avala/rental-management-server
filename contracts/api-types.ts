@@ -382,3 +382,19 @@ export interface AdminListingDetailDTO {
 export interface AdminAuditListDTO extends Paginated<AuditEntryDTO> {
   admins: { id: string; name: string }[];
 }
+
+/** One deployed app's version: package.json version plus the short git commit it was built from, when the host tells us. */
+export interface AppVersionDTO {
+  version: string;
+  commit: string | null;
+}
+
+/** GET /admin/system/versions. A frontend that could not be reached in time is null. */
+export interface AdminVersionsDTO {
+  api: AppVersionDTO;
+  tenant: AppVersionDTO | null;
+  owner: AppVersionDTO | null;
+}
+
+/** Path where the tenant and owner apps publish their AppVersionDTO. */
+export const APP_VERSION_PATH = "/version.json";
