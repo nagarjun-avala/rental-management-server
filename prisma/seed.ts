@@ -16,6 +16,7 @@ import path from "node:path";
 import { addDays, istToday, monthStart, utcDay } from "../lib/dates";
 import { prisma as appPrisma } from "../lib/prisma";
 import { setCacheStore } from "../lib/cache";
+import { closeRateLimitRedis } from "../lib/rate-limit";
 import { runScoreRefreshAll } from "../modules/scores/jobs";
 import { generateAgreement } from "../modules/documents/service";
 import { panFields, rebuildProfile } from "../modules/kyc/service";
@@ -553,13 +554,14 @@ async function finish() {
 }
 
 // The billing helpers use the app's own client (lib/prisma); close both, and the read cache's Redis connection
-// (REDIS_URL in .env), or Node keeps running after the seed is done.
+// (REDIS_URL in .env), and the rate limiters' Redis connection (opened when the route modules load), or Node keeps
+// running after the seed is done.
 main()
   .catch((err: unknown) => {
     console.error(err);
     process.exitCode = 1;
   })
-  .finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect(), setCacheStore(null)]));
+  .finally(() => Promise.all([prisma.$disconnect(), appPrisma.$disconnect(), setCacheStore(null), closeRateLimitRedis()]));
 /**
  * Phase 3 demo: the owner's vendors, tickets in every board column (one past its response time),
  * and on local storage a repair bill from Asha waiting for review. Runs once (skips if any ticket exists).
