@@ -66,6 +66,18 @@ function redis(): Redis | null {
   return client;
 }
 
+/**
+ * Close the rate limiters' Redis connection. Scripts that import route modules (the dev seed) open it as a side
+ * effect of creating the limiters, and an open connection keeps Node running after the script is done.
+ */
+export async function closeRateLimitRedis() {
+  const c = client;
+  client = undefined;
+  health = null;
+  if (!c) return;
+  await c.quit().catch(() => c.disconnect());
+}
+
 /** Fixed-window counter in Redis: SET NX with the window's expiry, then INCR. Works on Redis 6+ and Valkey. */
 export class RedisWindowStore implements Store {
   localKeys = false;
