@@ -31,6 +31,12 @@ const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestErr
 export async function billLease(lease: Lease, asOf = istToday(), opts: { backdate?: boolean } = {}): Promise<number> {
   if (lease.status !== "ACTIVE" && lease.status !== "NOTICE") return 0;
   const acceptedOn = istToday(lease.tenantAcceptedAt ?? lease.createdAt);
+  // A renewal that carries the earlier deposit bills only the increase.
+  let depositPaise = lease.depositPaise;
+  if (lease.depositCarried && lease.renewedFromId) {
+    const from = await prisma.lease.findUniqueOrThrow({ where: { id: lease.renewedFromId }, select: { depositPaise: true } });
+    depositPaise = Math.max(0, depositPaise - from.depositPaise);
+  }
   const plan = planInvoices(
     {
       startDate: lease.startDate,
@@ -38,7 +44,7 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
       moveOutDate: lease.moveOutDate,
       rentPaise: lease.rentPaise,
       maintenancePaise: lease.maintenancePaise,
-      depositPaise: lease.depositPaise,
+      depositPaise,
       rentDueDay: lease.rentDueDay,
       escalationBps: lease.escalationBps,
       acceptedOn,
@@ -186,13 +192,15 @@ export async function voidInvoicesAfter(leaseId: string, lastDay: Date, reason: 
 export async function endFinishedLeases(asOf = istToday()): Promise<number> {
   const due = await prisma.lease.findMany({
     where: { OR: [{ status: "NOTICE", moveOutDate: { lt: asOf } }, { status: "ACTIVE", endDate: { lt: asOf } }] },
-    select: { id: true, status: true, listingId: true },
+    select: { id: true, status: true, listingId: true, renewedAt: true },
   });
   let n = 0;
   for (const l of due) {
     const r = await prisma.lease.updateMany({ where: { id: l.id, status: l.status }, data: { status: "ENDED", endedAt: new Date() } });
     if (r.count) {
       n++;
+      // A renewed lease hands over to its renewal: the home stays let.
+      if (l.renewedAt) continue;
       await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
       await invalidateListings();
     }

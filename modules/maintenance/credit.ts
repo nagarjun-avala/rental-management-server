@@ -19,6 +19,7 @@ import { config } from "../../config";
 import { memoLocal } from "../../lib/cache";
 import { escalatedRent } from "../billing/schedule";
 import { istToday } from "../../lib/dates";
+import { leaseChain } from "../leases/renewal";
 
 type Tx = Prisma.TransactionClient;
 
@@ -66,8 +67,9 @@ export function planCreditUse(credits: { id: string; remainingPaise: number }[],
   return uses;
 }
 
+/** Unused credit on this lease and, after a renewal, on the leases before it. */
 async function openCredits(tx: Tx | typeof prisma, leaseId: string) {
-  const rows = await tx.repairCredit.findMany({ where: { leaseId }, orderBy: { createdAt: "asc" } });
+  const rows = await tx.repairCredit.findMany({ where: { leaseId: { in: await leaseChain(tx, leaseId) } }, orderBy: { createdAt: "asc" } });
   return rows.map((c) => ({ ...c, remainingPaise: c.amountPaise - c.appliedPaise - c.settledPaise })).filter((c) => c.remainingPaise > 0);
 }
 
@@ -100,6 +102,8 @@ export async function effectiveCapBps(tx: Tx | typeof prisma, propertyId: string
 /** Call inside the invoice's transaction, after lockLease, before creating the invoice. */
 export async function planForInvoice(tx: Tx, lease: Lease, periodStart: Date, invoicePaise: number) {
   const cap = creditCapPaise(monthlyRentFor(lease, periodStart), (await effectiveCapBps(tx, lease.propertyId)).bps);
+  // The old and new lease can be billed side by side: lock the earlier ones too before spending their credit.
+  for (const id of (await leaseChain(tx, lease.id)).slice(1)) await lockLease(tx, id);
   return planCreditUse(await openCredits(tx, lease.id), cap, invoicePaise);
 }
 
@@ -154,9 +158,10 @@ export async function remainingCredit(leaseId: string) {
 }
 
 export async function leaseCreditSummary(lease: Lease): Promise<LeaseCreditDTO> {
+  const chain = await leaseChain(prisma, lease.id);
   const [rows, pending] = await Promise.all([
     prisma.repairCredit.findMany({
-      where: { leaseId: lease.id },
+      where: { leaseId: { in: chain } },
       orderBy: { createdAt: "asc" },
       include: { invoices: { include: { invoice: { select: { seq: true, periodStart: true } } }, orderBy: { createdAt: "asc" } } },
     }),

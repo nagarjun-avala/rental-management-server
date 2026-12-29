@@ -2,14 +2,15 @@ import { Router, type Request } from "express";
 import { Prisma, type LeaseStatus } from "../../generated/prisma/client";
 import { invalidateListings } from "../listings/cache";
 import { z } from "zod";
-import { lateFeeCapIssue, leaseInputSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPES, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
+import { lateFeeCapIssue, leaseInputSchema, leaseTermsSchema, leaseNoticeSchema, LATE_FEE_CAP_TYPES, LEASE_STATUSES, type LeaseDTO } from "../../contracts";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { param, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 import { leaseCreateLimiter } from "../../lib/rate-limit";
 import { OWN_LISTING_MESSAGE, samePerson } from "../../lib/same-person";
 import { authUser, requireAuth, requireRole } from "../../middleware/auth";
-import { billLease, voidInvoicesAfter } from "../billing/service";
+import { billLease, voidInvoice, voidInvoicesAfter } from "../billing/service";
+import { assertRenewable, checkRenewal } from "./renewal";
 import { istToday } from "../../lib/dates";
 import { platformCapBps } from "../maintenance/credit";
 import { applicantScore } from "../scores/routes";
@@ -27,6 +28,7 @@ leasesRouter.use(requireAuth);
  *   DRAFT --send--> PENDING_TENANT --accept--> ACTIVE --notice--> NOTICE --end--> ENDED
  *     |               |  \--withdraw--> DRAFT      \------------end-------------/
  *     \--cancel--> CANCELLED <--decline--/
+ * A renewal (renew.ts) follows the same path from DRAFT; accepting it marks the earlier lease renewedAt.
  * ACTIVE means both sides agreed. Rent invoicing (Phase 2) starts from startDate.
  */
 
@@ -34,11 +36,15 @@ const include = {
   property: { select: { id: true, title: true, locality: true, city: true, addressLine1: true, repairCreditCapBps: true } },
   owner: { select: { id: true, name: true, email: true } },
   tenant: { select: { id: true, name: true, email: true } },
+  renewals: { where: { status: { not: "CANCELLED" } }, select: { id: true, status: true, startDate: true }, orderBy: { createdAt: "desc" }, take: 1 },
 } as const;
 type Row = Prisma.LeaseGetPayload<{ include: typeof include }>;
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+/** A tenant doesn't see the owner's draft renewal. */
+const forViewer = (out: LeaseDTO, tenantView: boolean): LeaseDTO => (tenantView && out.renewal?.status === "DRAFT" ? { ...out, renewal: null } : out);
 
 /**
  * platformBps: the admins' default repair credit cap. The lease reports the cap in force now (the
@@ -82,6 +88,10 @@ function dto(l: Row, platformBps: number): LeaseDTO {
     property,
     owner: l.owner,
     tenant: l.tenant,
+    renewedFromId: l.renewedFromId,
+    renewal: l.renewals[0] ? { id: l.renewals[0].id, status: l.renewals[0].status, startDate: day(l.renewals[0].startDate)! } : null,
+    renewed: !!l.renewedAt,
+    depositCarried: l.depositCarried,
   };
 }
 
@@ -128,13 +138,13 @@ leasesRouter.get("/", async (req, res) => {
   const where: Prisma.LeaseWhereInput = me.role === "OWNER" ? { ownerId: me.sub } : { tenantId: me.sub, NOT: { status: "DRAFT" } };
   const rows = await prisma.lease.findMany({ where: { ...where, status }, include, orderBy: { createdAt: "desc" } });
   const platformBps = await platformCapBps(prisma);
-  res.json({ items: rows.map((r) => dto(r, platformBps)) });
+  res.json({ items: rows.map((r) => forViewer(dto(r, platformBps), me.role === "TENANT")) });
 });
 
 leasesRouter.get("/:id", async (req, res) => {
   const { l, isTenant, isOwner } = await loadForParty(req);
   if (isTenant && !isOwner && l.status === "DRAFT") throw notFound("Lease");
-  res.json(dto(l, await platformCapBps(prisma)));
+  res.json(forViewer(dto(l, await platformCapBps(prisma)), !isOwner));
 });
 
 // ---------- Owner ----------
@@ -148,7 +158,7 @@ leasesRouter.post("/", requireRole("OWNER"), leaseCreateLimiter, async (req, res
   if (!["ACTIVE", "PAUSED", "DRAFT"].includes(listing.status)) throw conflict(`This listing is ${listing.status.toLowerCase()}`);
 
   const tenant = await prisma.user.findUnique({ where: { email_role: { email: input.tenantEmail, role: "TENANT" } } });
-  if (!tenant) throw badRequest("No tenant account with that email. Ask them to sign up in the tenant app first.");
+  if (!tenant) throw badRequest("No tenant account with that email. Invite them instead.", { formErrors: [], fieldErrors: { tenantEmail: ["No tenant account with this email yet"] } });
   if (await samePerson(me.sub, tenant.id)) throw badRequest("That's your own tenant account (same email as yours). You can't lease your property to yourself.");
   if (input.enquiryId) {
     const enq = await prisma.enquiry.findUnique({ where: { id: input.enquiryId } });
@@ -162,6 +172,34 @@ leasesRouter.post("/", requireRole("OWNER"), leaseCreateLimiter, async (req, res
   });
   res.status(201).json(dto(l, await platformCapBps(prisma)));
 });
+
+/** A follow-on lease for the same tenant and home, saved as a draft the owner can edit and then send. */
+leasesRouter.post("/:id/renew", requireRole("OWNER"), leaseCreateLimiter, async (req, res) => {
+  const { l, isOwner } = await loadForParty(req);
+  if (!isOwner) throw forbidden();
+  const input = parse(leaseTermsSchema, req.body);
+  const from = await prisma.lease.findUniqueOrThrow({ where: { id: l.id } });
+  await assertRenewable(prisma, from);
+  if (!(await prisma.user.count({ where: { id: from.tenantId, isActive: true } }))) throw conflict("The tenant's account is no longer active");
+  await checkRenewal(prisma, { ...input, propertyId: from.propertyId }, from);
+  try {
+    const renewal = await prisma.lease.create({
+      data: { ...input, listingId: from.listingId, propertyId: from.propertyId, ownerId: from.ownerId, tenantId: from.tenantId, renewedFromId: from.id },
+      include,
+    });
+    res.status(201).json(dto(renewal, await platformCapBps(prisma)));
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") throw conflict("This lease already has a renewal");
+    throw e;
+  }
+});
+
+/** The renewal rules, checked again against the lease as stored (terms and the earlier lease can both change). */
+async function recheckRenewal(leaseId: string) {
+  const lease = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId }, include: { renewedFrom: true } });
+  if (!lease.renewedFrom) return null;
+  return { from: lease.renewedFrom, ...(await checkRenewal(prisma, lease, lease.renewedFrom)) };
+}
 
 const leaseUpdateSchema = z
   .object({
@@ -228,11 +266,12 @@ leasesRouter.post("/:id/send", requireRole("OWNER"), async (req, res) => {
   if (!isOwner) throw forbidden();
   expect(l, "DRAFT");
   if (l.endDate <= startOfToday()) throw badRequest("The lease end date has already passed");
+  await recheckRenewal(l.id);
   const out = await transition(l, ["DRAFT"], { status: "PENDING_TENANT", sentAt: new Date() });
   await notify({
     userId: l.tenantId,
     type: "lease.sent",
-    title: `${l.owner.name} sent you a lease for ${l.property.title}`,
+    title: `${l.owner.name} sent you a ${l.renewedFromId ? "lease renewal" : "lease"} for ${l.property.title}`,
     body: `Starts ${shortDay(l.startDate)}. Review the rent, deposit and terms, then accept or decline it.`,
     link: `/leases/${l.id}`,
   });
@@ -251,6 +290,8 @@ leasesRouter.post("/:id/withdraw", requireRole("OWNER"), async (req, res) => {
 leasesRouter.post("/:id/cancel", requireRole("OWNER"), async (req, res) => {
   const { l, isOwner } = await loadForParty(req);
   if (!isOwner) throw forbidden();
+  // An accepted renewal can still be called off before it starts, while nothing has been paid on it.
+  if (l.renewedFromId && l.status === "ACTIVE" && l.startDate > istToday()) return res.json(await cancelUpcomingRenewal(l));
   expect(l, "DRAFT", "PENDING_TENANT");
   const out = await transition(l, ["DRAFT", "PENDING_TENANT"], { status: "CANCELLED" });
   // A draft was never sent, so the tenant only hears about cancelling a lease they could see.
@@ -258,15 +299,44 @@ leasesRouter.post("/:id/cancel", requireRole("OWNER"), async (req, res) => {
   res.json(out);
 });
 
+async function cancelUpcomingRenewal(l: Row) {
+  await prisma.$transaction(async (tx) => {
+    const money = await tx.payment.count({ where: { leaseId: l.id, status: { in: ["CREATED", "PENDING_CONFIRMATION", "CAPTURED"] } } });
+    const paid = await tx.rentInvoice.count({ where: { leaseId: l.id, paidPaise: { gt: 0 } } });
+    if (money || paid) throw conflict("Money has been paid on this renewal, so it can't be cancelled. Once it starts, give notice on it instead.");
+    const r = await tx.lease.updateMany({ where: { id: l.id, status: "ACTIVE" }, data: { status: "CANCELLED" } });
+    if (!r.count) throw conflict("This lease changed. Refresh and try again.");
+    for (const inv of await tx.rentInvoice.findMany({ where: { leaseId: l.id, status: "ISSUED" } })) await voidInvoice(tx, inv, "Renewal cancelled");
+    await tx.lease.update({ where: { id: l.renewedFromId! }, data: { renewedAt: null } });
+  });
+  await notify({ userId: l.tenantId, type: "lease.cancelled", title: `${l.owner.name} cancelled the renewal for ${l.property.title}`, body: "Your current lease is unchanged.", link: `/leases/${l.renewedFromId}` });
+  return dto(await prisma.lease.findUniqueOrThrow({ where: { id: l.id }, include }), await platformCapBps(prisma));
+}
+
+/** A renewal not yet accepted is called off when notice is given or the tenancy is ended early. */
+async function dropUnacceptedRenewal(fromId: string) {
+  await prisma.lease.updateMany({ where: { renewedFromId: fromId, status: { in: ["DRAFT", "PENDING_TENANT"] } }, data: { status: "CANCELLED" } });
+}
+
+/** A renewed lease runs to its end date: the renewal is what gets changed or called off. */
+function notRenewed(l: Row) {
+  if (l.renewedAt) throw conflict("This lease has an accepted renewal. It ends on its end date; change the renewal instead.");
+}
+
 leasesRouter.post("/:id/end", requireRole("OWNER"), async (req, res) => {
   const { l, isOwner } = await loadForParty(req);
   if (!isOwner) throw forbidden();
   expect(l, "ACTIVE", "NOTICE");
+  notRenewed(l);
+  // Ending a renewal before its first day is cancelling it.
+  if (l.renewedFromId && l.status === "ACTIVE" && l.startDate > istToday()) return res.json(await cancelUpcomingRenewal(l));
   const out = await transition(l, ["ACTIVE", "NOTICE"], { status: "ENDED", endedAt: new Date() });
   // The tenancy is over: retire the LET listing so the owner can relist, and cancel unpaid rent for later months.
   await prisma.listing.updateMany({ where: { id: l.listingId, status: "LET" }, data: { status: "ARCHIVED" } });
   await invalidateListings();
   await voidInvoicesAfter(l.id, istToday(), "Lease ended");
+  // An offer to renew doesn't survive the owner ending the tenancy early.
+  if (l.endDate > istToday()) await dropUnacceptedRenewal(l.id);
   await notify({ userId: l.tenantId, type: "lease.ended", title: `${l.owner.name} ended the lease for ${l.property.title}`, body: "Rent for later months was cancelled. Next comes the move-out inspection and your deposit refund.", link: `/leases/${l.id}` });
   res.json(out);
 });
@@ -280,13 +350,31 @@ leasesRouter.get("/:id/tenant-score", requireRole("OWNER"), async (req, res) => 
 });
 
 // ---------- Tenant ----------
+/** The earlier lease is marked renewed in the same transaction, so the one-lease-per-property index allows both. */
+async function acceptRenewal(l: Row, fromId: string, depositCarried: boolean) {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.lease.update({ where: { id: fromId }, data: { renewedAt: new Date() } });
+      const r = await tx.lease.updateMany({ where: { id: l.id, status: "PENDING_TENANT" }, data: { status: "ACTIVE", tenantAcceptedAt: new Date(), depositCarried } });
+      if (!r.count) throw conflict("This lease changed. Refresh and try again.");
+    });
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") throw conflict("This property already has a lease that is pending, active or in notice");
+    throw e;
+  }
+  return dto(await prisma.lease.findUniqueOrThrow({ where: { id: l.id }, include }), await platformCapBps(prisma));
+}
+
 leasesRouter.post("/:id/accept", requireRole("TENANT"), async (req, res) => {
   const { l, isTenant } = await loadForParty(req);
   if (!isTenant) throw forbidden();
   expect(l, "PENDING_TENANT");
   // An email change could have made the two sides the same person after the lease was sent.
   if (await samePerson(l.ownerId, l.tenantId)) throw badRequest(OWN_LISTING_MESSAGE);
-  const out = await transition(l, ["PENDING_TENANT"], { status: "ACTIVE", tenantAcceptedAt: new Date() });
+  const renewal = await recheckRenewal(l.id);
+  const out = renewal
+    ? await acceptRenewal(l, renewal.from.id, renewal.depositCarried)
+    : await transition(l, ["PENDING_TENANT"], { status: "ACTIVE", tenantAcceptedAt: new Date() });
   await prisma.$transaction([
     prisma.listing.update({ where: { id: l.listingId }, data: { status: "LET" } }),
     prisma.enquiry.updateMany({ where: { listingId: l.listingId, status: { in: ["NEW", "RESPONDED", "SHORTLISTED"] } }, data: { status: "CLOSED" } }),
@@ -323,6 +411,8 @@ leasesRouter.post("/:id/notice", async (req, res) => {
   const { l, isOwner, isTenant } = await loadForParty(req);
   if (!isOwner && !isTenant) throw forbidden();
   expect(l, "ACTIVE");
+  notRenewed(l);
+  if (l.renewedFromId && l.startDate > istToday()) throw conflict("This renewal hasn't started yet. The owner can cancel it before then.");
   const { moveOutDate, reason } = parse(leaseNoticeSchema, req.body);
   const earliest = new Date(startOfToday().getTime() + l.noticePeriodDays * 86_400_000);
   if (moveOutDate < earliest) {
@@ -337,6 +427,7 @@ leasesRouter.post("/:id/notice", async (req, res) => {
     moveOutDate,
   });
   await voidInvoicesAfter(l.id, moveOutDate, "Tenancy ends before this month");
+  await dropUnacceptedRenewal(l.id);
   const by = isOwner ? l.owner.name : l.tenant.name;
   await notify({
     userId: isOwner ? l.tenantId : l.ownerId,
@@ -345,7 +436,7 @@ leasesRouter.post("/:id/notice", async (req, res) => {
     body: `${l.property.title}.${reason ? ` Reason: ${reason}` : ""}`,
     link: `/leases/${l.id}`,
   });
-  res.json(out);
+  res.json(forViewer({ ...out, renewal: null }, !isOwner));
 });
 
 // ---------- Phase 2: statement ----------

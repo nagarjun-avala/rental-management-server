@@ -42,6 +42,7 @@ import { storage } from "../../lib/storage";
 import { isOwnKey } from "../../lib/uploads";
 import { authUser, requireAuth } from "../../middleware/auth";
 import { leaseCreditSummary, lockLease, remainingCredit, settleRemainingCredits } from "./credit";
+import { depositMovedOn, leaseChain } from "../leases/renewal";
 import { leaseForParty, newKey } from "./shared";
 
 type Tx = Prisma.TransactionClient;
@@ -131,7 +132,8 @@ moveoutRouter.post("/:id/inspections/:kind/sign", async (req, res) => {
 
 // ---------- Deposit settlement ----------
 async function depositPaid(leaseId: string) {
-  const inv = await prisma.rentInvoice.findMany({ where: { leaseId, kind: "DEPOSIT", status: { not: "VOID" } }, select: { paidPaise: true, totalPaise: true } });
+  // A carried deposit was paid on the earlier lease(s).
+  const inv = await prisma.rentInvoice.findMany({ where: { leaseId: { in: await leaseChain(prisma, leaseId, true) }, kind: "DEPOSIT", status: { not: "VOID" } }, select: { paidPaise: true, totalPaise: true } });
   return { paid: inv.reduce((s, i) => s + i.paidPaise, 0), unpaid: inv.reduce((s, i) => s + Math.max(0, i.totalPaise - i.paidPaise), 0) };
 }
 
@@ -141,7 +143,7 @@ async function depositPaid(leaseId: string) {
  */
 async function openRent(db: Tx | typeof prisma, leaseId: string) {
   const inv = await db.rentInvoice.findMany({
-    where: { leaseId, kind: "RENT", status: { in: ["ISSUED", "PARTLY_PAID"] } },
+    where: { leaseId: { in: await leaseChain(db, leaseId, true) }, kind: "RENT", status: { in: ["ISSUED", "PARTLY_PAID"] } },
     orderBy: [{ dueDate: "asc" }, { seq: "asc" }],
     include: { payments: { where: { status: { in: ["PENDING_CONFIRMATION", "CREATED"] } }, select: { amountPaise: true } } },
   });
@@ -160,6 +162,8 @@ async function depositDto(leaseId: string, isOwner: boolean): Promise<DepositSet
   const { paid, unpaid } = await depositPaid(leaseId);
   const dispute = s ? await prisma.dispute.findFirst({ where: { kind: "DEPOSIT_DEDUCTION", subjectId: s.id }, orderBy: { createdAt: "desc" }, select: { id: true } }) : null;
   const credits = s && (s.status === "AGREED" || s.status === "REFUNDED") ? s.creditsPaise : await remainingCredit(leaseId);
+  // After a renewal the deposit is held against the new lease and settled there.
+  const movedOn = !s && (await depositMovedOn(prisma, leaseId)) && !!lease.renewedAt;
   const deductionsPaise = s?.deductionsPaise ?? 0;
   return {
     id: s?.id ?? null,
@@ -180,10 +184,10 @@ async function depositDto(leaseId: string, isOwner: boolean): Promise<DepositSet
     refundedAt: s?.refundedAt?.toISOString() ?? null,
     refundMethod: s?.refundMethod ?? null,
     refundReference: s?.refundReference ?? null,
-    dueBy: s ? ymd(s.dueBy) : ["NOTICE", "ENDED"].includes(lease.status) ? ymd(addDays(lastDay(lease), lease.depositRefundDays)) : null,
+    dueBy: s ? ymd(s.dueBy) : !movedOn && ["NOTICE", "ENDED"].includes(lease.status) ? ymd(addDays(lastDay(lease), lease.depositRefundDays)) : null,
     overdue: !!s && s.status !== "REFUNDED" && s.dueBy < istToday(),
     disputeId: dispute?.id ?? null,
-    canPropose: isOwner && ["NOTICE", "ENDED"].includes(lease.status) && (!s || s.status === "PROPOSED"),
+    canPropose: isOwner && !movedOn && ["NOTICE", "ENDED"].includes(lease.status) && (!s || s.status === "PROPOSED"),
   };
 }
 
@@ -196,6 +200,7 @@ moveoutRouter.post("/:id/deposit/propose", async (req, res) => {
   const { lease, isOwner } = await party(req);
   if (!isOwner) throw forbidden("Only the owner proposes deductions");
   if (!["NOTICE", "ENDED"].includes(lease.status)) throw conflict("Deposit settlement opens once notice is given or the lease has ended");
+  if (lease.renewedAt && (await depositMovedOn(prisma, lease.id))) throw conflict("This deposit carried over to the renewed lease. Settle it there at move-out.");
   const { deductions } = parse(depositProposeSchema, req.body);
   const { paid } = await depositPaid(lease.id);
   const credits = await remainingCredit(lease.id);
@@ -249,7 +254,7 @@ export async function agreeSettlement(tx: Tx, settlementId: string, deductionsPa
   let kept = Math.min(deductionsPaise, s.depositPaise + credits);
   const rentWanted = Math.min(rentAsked(s.deductions), kept);
   let rentLeft = rentWanted;
-  const paidFromDeposit: { invoice: { id: string; seq: number }; amount: number }[] = [];
+  const paidFromDeposit: { invoice: { id: string; seq: number; leaseId: string }; amount: number }[] = [];
   for (const { invoice, payable } of await openRent(tx, s.leaseId)) {
     if (rentLeft <= 0) break;
     const amount = Math.min(payable, rentLeft);
@@ -269,7 +274,8 @@ export async function agreeSettlement(tx: Tx, settlementId: string, deductionsPa
     await post(tx, {
       idemKey: `deposit:${s.id}:rent:${invoice.id}`,
       kind: "DEPOSIT_TO_RENT",
-      leaseId: s.leaseId,
+      // The invoice's own lease: after a renewal it can be the earlier one, whose statement it settles.
+      leaseId: invoice.leaseId,
       invoiceId: invoice.id,
       memo: `Unpaid rent paid from the deposit · ${invoiceNo(invoice.seq)}`,
       occurredAt: now,
