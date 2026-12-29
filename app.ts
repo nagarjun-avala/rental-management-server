@@ -26,6 +26,7 @@ import { expensesRouter } from "./modules/maintenance/expenses";
 import { moveoutRouter } from "./modules/maintenance/moveout";
 import { ticketsRouter } from "./modules/maintenance/tickets";
 import { vendorsRouter } from "./modules/maintenance/vendors";
+import { conversationsRouter } from "./modules/messages/routes";
 import { notificationsRouter } from "./modules/notifications/routes";
 import { emailRouter } from "./modules/notifications/unsubscribe";
 import { refreshPartiesAfter, resolvers } from "./modules/scores/hooks";
@@ -89,6 +90,8 @@ export function createApp() {
   app.use("/expenses", expensesRouter);
   app.use("/disputes", disputesRouter);
   app.use("/notifications", notificationsRouter);
+  // Direct messages between an owner and a tenant.
+  app.use("/conversations", conversationsRouter);
   app.use("/scores", scoresRouter);
   // Phase 5: reviews, KYC and references, agreement, receipts, owner reports.
   app.use("/reviews", reviewsRouter);

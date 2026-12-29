@@ -142,6 +142,9 @@ model User {
   kycProfile      KycProfile?
   references      Reference[]
   consents        ConsentRecord[]
+  conversationsAsOwner  Conversation[] @relation("ConversationOwner")
+  conversationsAsTenant Conversation[] @relation("ConversationTenant")
+  messagesSent          Message[]
 
   /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
   trustScore      Int?
@@ -1695,4 +1698,40 @@ model ReportSchedule {
   runs ReportRun[]
 
   @@map("report_schedules")
+}
+
+/// Direct messages between an owner and a tenant, outside repair tickets. One conversation per owner+tenant pair,
+/// allowed once they are linked by a lease (sent or later) or by the tenant's enquiry on one of the owner's listings.
+model Conversation {
+  id            String    @id @default(cuid())
+  ownerId       String
+  owner         User      @relation("ConversationOwner", fields: [ownerId], references: [id])
+  tenantId      String
+  tenant        User      @relation("ConversationTenant", fields: [tenantId], references: [id])
+  lastMessageAt DateTime?
+  /// Each side has read everything up to this time.
+  ownerReadAt   DateTime?
+  tenantReadAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  messages Message[]
+
+  @@unique([ownerId, tenantId])
+  @@index([ownerId, lastMessageAt])
+  @@index([tenantId, lastMessageAt])
+  @@map("conversations")
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation(fields: [senderId], references: [id])
+  body           String
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
 }
