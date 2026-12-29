@@ -183,6 +183,60 @@ export interface LeaseDTO {
   property: { id: string; title: string; locality: string; city: string; addressLine1: string };
   owner: { id: string; name: string; email: string };
   tenant: { id: string; name: string; email: string };
+  /** Renewal: the lease this one follows on from. */
+  renewedFromId: string | null;
+  /** The live renewal of this lease, if any (draft renewals are hidden from the tenant). */
+  renewal: { id: string; status: LeaseStatus; startDate: string } | null;
+  /** True once the renewal is accepted: this lease runs to its end date, then the renewal takes over. */
+  renewed: boolean;
+  /** Renewal whose deposit is already held from the earlier lease (only any increase is billed). */
+  depositCarried: boolean;
+}
+
+export type InviteStatus = "PENDING" | "ACCEPTED" | "CANCELLED" | "EXPIRED";
+
+/** An owner's invite, as the owner sees it (GET /invites). */
+export interface InviteDTO {
+  id: string;
+  status: InviteStatus;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  listingId: string;
+  propertyId: string;
+  propertyTitle: string;
+  rentPaise: number;
+  depositPaise: number;
+  startDate: string;
+  endDate: string;
+  /** The sign-up link to share. Null once the invite is used, cancelled or expired. */
+  url: string | null;
+  /** An email was queued to the invitee (false when there's no email address or email is off). */
+  emailed: boolean;
+  expiresAt: string;
+  leaseId: string | null;
+  createdAt: string;
+}
+
+/** What someone holding an invite link sees before signing in (GET /invites/link/:token). */
+export interface InvitePreviewDTO {
+  status: InviteStatus;
+  ownerName: string;
+  propertyTitle: string;
+  locality: string;
+  city: string;
+  rentPaise: number;
+  depositPaise: number;
+  startDate: string;
+  endDate: string;
+  /** Masked, e.g. "as***@gmail.com": the account that claims the invite must have this email. */
+  emailHint: string | null;
+  /** Last four digits; checked only for invites with no email. */
+  phoneHint: string | null;
+}
+
+export interface InviteClaimDTO {
+  leaseId: string;
 }
 
 export interface SavedSearchDTO {

@@ -50,6 +50,8 @@ export interface EmailContent {
   url?: string;
   /** Button text. Default "Open in HomeLedger". */
   button?: string;
+  /** Replaces the footer and its settings link, for emails to someone with no account (invites). */
+  footer?: string;
 }
 
 export function renderEmail(n: EmailContent): EmailMessage {
@@ -61,7 +63,9 @@ export function renderEmail(n: EmailContent): EmailMessage {
   const unsub = info.essential ? null : unsubscribeUrl(n.userId, n.category);
   const first = n.name.trim().split(/\s+/)[0] || "there";
 
-  const why = n.role === "ADMIN"
+  const why = n.footer
+    ? n.footer
+    : n.role === "ADMIN"
     ? "You're getting this because it's about your HomeLedger admin account."
     : info.essential
     ? `You're getting this because it's about your money, lease or account on HomeLedger.`
@@ -77,7 +81,7 @@ export function renderEmail(n: EmailContent): EmailMessage {
     "",
     "--",
     why,
-    `${n.role === "ADMIN" ? "Account" : "Email settings"}: ${settings}`,
+    ...(n.footer ? [] : [`${n.role === "ADMIN" ? "Account" : "Email settings"}: ${settings}`]),
     ...(unsub ? [`Stop these emails: ${unsub}`] : []),
   ].join("\n");
 
@@ -95,7 +99,7 @@ ${n.body ? `<p style="margin:0 0 22px;font-size:15px;line-height:1.55;color:#334
 </td></tr>
 <tr><td style="padding:16px 8px;font-size:12px;line-height:1.6;color:#64748b;text-align:center">
 ${esc(why)}<br>
-<a href="${esc(settings)}" style="color:#64748b">${n.role === "ADMIN" ? "Account" : "Email settings"}</a>${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop these emails</a>` : ""}
+${n.footer ? "" : `<a href="${esc(settings)}" style="color:#64748b">${n.role === "ADMIN" ? "Account" : "Email settings"}</a>`}${unsub ? ` &middot; <a href="${esc(unsub)}" style="color:#64748b">Stop these emails</a>` : ""}
 </td></tr>
 </table></td></tr></table></body></html>`;
 

@@ -114,6 +114,7 @@ model User {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
+  tenantInvites   TenantInvite[] @relation("InviteOwner")
   refreshTokens   RefreshToken[]
   passwordResets  PasswordResetToken[]
   emailChanges    EmailChangeRequest[]
@@ -330,6 +331,8 @@ model Listing {
   enquiries Enquiry[]
   leases    Lease[]
   reports   ListingReport[]
+  invites TenantInvite[]
+
 
   @@index([kind, status, pricePaise])
   @@index([propertyId])
@@ -415,6 +418,15 @@ model Lease {
   terms              String         @default("")
   /// Phase 2+: generated agreement PDF in object storage.
   agreementKey       String?
+  /// Renewal: the lease this one follows on from (same property and tenant).
+  renewedFromId      String?
+  renewedFrom        Lease?         @relation("LeaseRenewal", fields: [renewedFromId], references: [id])
+  renewals           Lease[]        @relation("LeaseRenewal")
+  /// Set on a lease once the tenant accepts its renewal: it runs to its end date, then the renewal takes over.
+  renewedAt          DateTime?
+  /// Renewal: the earlier lease's deposit stays held against this one, so only any increase is billed.
+  depositCarried     Boolean        @default(false)
+  invite             TenantInvite?
   sentAt             DateTime?
   tenantAcceptedAt   DateTime?
   noticeGivenAt      DateTime?
@@ -439,7 +451,44 @@ model Lease {
   @@index([ownerId, status])
   @@index([tenantId, status])
   @@index([propertyId, status])
+  @@index([renewedFromId])
   @@map("leases")
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  CANCELLED
+}
+
+/// An owner's offer to someone without a tenant account yet. When they join and open the link, the lease is
+/// created from `terms` and sent to them. The contact details are erased once the invite is used or cancelled.
+model TenantInvite {
+  id         String       @id @default(cuid())
+  status     InviteStatus @default(PENDING)
+  ownerId    String
+  owner      User         @relation("InviteOwner", fields: [ownerId], references: [id])
+  listingId  String
+  listing    Listing      @relation(fields: [listingId], references: [id])
+  name       String?
+  email      String?
+  /// 10 digits, without +91.
+  phone      String?
+  /// The lease fields (contracts/schemas.ts leaseTermsSchema) to create the lease with.
+  terms      Json
+  expiresAt  DateTime
+  emailedAt  DateTime?
+  acceptedAt DateTime?
+  leaseId    String?      @unique
+  lease      Lease?       @relation(fields: [leaseId], references: [id])
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  deliveries EmailDelivery[]
+
+  @@index([ownerId, createdAt])
+  @@index([listingId, status])
+  @@map("tenant_invites")
 }
 
 enum ReportReason {
@@ -1235,7 +1284,7 @@ enum EmailStatus {
 /// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
 model EmailDelivery {
   id              String              @id @default(cuid())
-  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId is set (CHECK in prisma/safeguards.sql).
+  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId / inviteId is set (CHECK in prisma/safeguards.sql).
   notificationId  String?             @unique
   notification    Notification?       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   /// Password reset emails have no in-app notification: the link is rebuilt from the row at send time.
@@ -1247,7 +1296,10 @@ model EmailDelivery {
   /// Admin security notices (2FA turned on/off or reset, recovery code used, temporary password set): the email is built from the audit entry.
   auditLogId      String?
   auditLog        AdminAuditLog?      @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
-  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql). Admins only get account emails.
+  /// Invitation to join: goes to someone with no account yet (toEmail), so it has no userId or adminId.
+  inviteId        String?
+  invite          TenantInvite?       @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  /// Exactly one of userId / adminId is set, except for invites (CHECK in prisma/safeguards.sql). Admins only get account emails.
   userId          String?
   user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
   adminId         String?

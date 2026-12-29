@@ -224,6 +224,9 @@ export const loginAccountLimiter = limiter("login-account", {
 /** New accounts per IP (limits probing which emails already have an account). */
 export const signupLimiter = limiter("signup", { windowMs: 60 * MIN, limit: 10, message: "Too many sign-ups from this network. Try again in an hour." });
 
+/** Invite links are public, so cap how fast one address can try them. */
+export const inviteClaimLimiter = limiter("invite-link", { windowMs: 15 * MIN, limit: 60, message: "Too many tries. Try again in a few minutes." });
+
 /** New draft leases per owner (each one tells the owner whether a tenant email has an account). Use after requireAuth. */
 export const leaseCreateLimiter = limiter("lease-create", {
   windowMs: 60 * MIN,

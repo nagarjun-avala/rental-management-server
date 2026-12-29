@@ -22,7 +22,8 @@ function requestId(req: IncomingMessage, res: ServerResponse): string {
  * X-Request-Id header (e.g. Render's proxy or a frontend) or is generated, and is sent back in
  * the response's X-Request-Id header.
  */
-const path = (url: string | undefined) => (url ?? "").split("?")[0];
+/** The invite link's token is its password: keep it out of the logs along with the query string. */
+const path = (url: string | undefined) => (url ?? "").split("?")[0]!.replace(/(\/link\/)[^/]+/, "$1[redacted]");
 /** Express rewrites req.url inside mounted routers; originalUrl keeps the full path. */
 const fullPath = (req: IncomingMessage) => path((req as IncomingMessage & { originalUrl?: string }).originalUrl ?? req.url);
 
