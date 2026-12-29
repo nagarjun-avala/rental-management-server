@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [develop, main]
+    # ready_for_review turns auto-merge on when a draft becomes ready.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [develop, main]
   workflow_dispatch:
@@ -11,8 +13,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Write access is only used by the last step, to turn on auto-merge for PRs into develop.
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 env:
   # prisma generate / prisma.config need a DATABASE_URL even when no database is used.
@@ -20,32 +24,10 @@ env:
   TEST_DATABASE_URL: postgresql://homeledger:homeledger@localhost:5432/homeledger_test
 
 jobs:
-  build:
-    name: Typecheck and build
+  check:
+    name: Typecheck, build and test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Build
-        run: npm run build
-      # Render installs with NODE_ENV=production (no devDependencies). Make sure the build still works that way.
-      - name: Build with production dependencies only
-        run: |
-          rm -rf node_modules generated dist
-          NODE_ENV=production npm ci
-          npm run build
-
-  test:
-    name: Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -62,11 +44,46 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
       # test/global-setup.ts runs `prisma db push` against TEST_DATABASE_URL before the suite.
       - name: Run tests
         run: npm test
+      # Render installs with NODE_ENV=production (no devDependencies). Make sure the build still works that way.
+      # Runs after the tests because it removes the dev dependencies they need.
+      - name: Build with production dependencies only
+        run: |
+          rm -rf node_modules generated dist
+          NODE_ENV=production npm ci
+          npm run build
+      # Last step, so it only runs when everything above passed. A PR into develop is set to merge itself (merge
+      # commit) as soon as GitHub sees this check pass. A PR into main never auto-merges: releases stay a manual merge.
+      # Drafts, forks and Dependabot PRs are skipped (Dependabot gets a read-only token). To hold a PR, make it a draft.
+      - name: Auto-merge into develop
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$BASE" != "develop" ] || [ "$DRAFT" = "true" ]; then
+            # Make sure nothing left over (e.g. a PR moved from develop to main) can merge it by itself.
+            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto > /dev/null 2>&1 || true
+            echo "Not auto-merging PR #$PR (base: $BASE, draft: $DRAFT). Merge it by hand."
+            exit 0
+          fi
+          if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --merge; then
+            echo "Auto-merge is on for PR #$PR: it merges into develop once the required checks pass."
+          else
+            echo "::warning::Could not turn on auto-merge. Check that 'Allow auto-merge' is on in Settings > General and that develop requires this check."
+          fi
