@@ -68,6 +68,7 @@ describe("withdraw consent and close the account", () => {
     const { owner, tenant, enquiryId, leaseId } = await tenancySetup();
     await prisma.lease.update({ where: { id: leaseId }, data: { status: "CANCELLED" } });
     await prisma.kycProfile.create({ data: { userId: tenant.user.id, pan: "ABCDE1234F", legalName: "Meera Iyer", monthlyIncomePaise: 90_000_00 } });
+    await prisma.pushDevice.create({ data: { userId: tenant.user.id, token: "ExponentPushToken[closedaccount123]", platform: "android" } });
 
     const res = await api().post("/auth/me/close").set(auth(tenant)).set(TENANT).send({ password: "password123", confirm: "DELETE" });
     expect(res.status).toBe(204);
@@ -77,6 +78,7 @@ describe("withdraw consent and close the account", () => {
     expect(u.email).toBe(`deleted-${u.id}@deleted.invalid`);
     expect(u.closedAt).toBeTruthy();
     expect(await prisma.refreshToken.count({ where: { userId: u.id } })).toBe(0);
+    expect(await prisma.pushDevice.count({ where: { userId: u.id } })).toBe(0);
     expect(await prisma.kycProfile.findUniqueOrThrow({ where: { userId: u.id } })).toMatchObject({ pan: null, legalName: null, monthlyIncomePaise: null });
 
     // Consents withdrawn, proof details blanked, rows kept.
