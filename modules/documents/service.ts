@@ -225,7 +225,7 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
   const rowsOut: OwnerIncomeRow[] = [];
   for (const p of props) {
     const [inv, paid, settlements, leases] = await Promise.all([
-      prisma.rentInvoice.findMany({ where: { kind: "RENT", status: { not: "VOID" }, periodStart: { gte: start, lte: end }, lease: { propertyId: p.id } }, select: { rentPaise: true, maintenancePaise: true, creditPaise: true, lateFeePaise: true, totalPaise: true, paidPaise: true, status: true } }),
+      prisma.rentInvoice.findMany({ where: { kind: "RENT", status: { not: "VOID" }, periodStart: { gte: start, lte: end }, lease: { propertyId: p.id } }, select: { rentPaise: true, maintenancePaise: true, utilitiesPaise: true, creditPaise: true, lateFeePaise: true, totalPaise: true, paidPaise: true, status: true } }),
       prisma.payment.aggregate({ where: { status: { in: ["CAPTURED", "CONFIRMED"] }, paidAt: { gte: new Date(start.getTime() - 330 * 60_000), lt: new Date(addDays(end, 1).getTime() - 330 * 60_000) }, invoice: { kind: "RENT" }, lease: { propertyId: p.id } }, _sum: { amountPaise: true } }),
       prisma.depositSettlement.findMany({ where: { status: { in: ["AGREED", "REFUNDED"] }, agreedAt: { gte: start, lt: addDays(end, 1) }, lease: { propertyId: p.id } }, select: { deductionsPaise: true } }),
       prisma.lease.findMany({ where: { propertyId: p.id, status: { in: ["ACTIVE", "NOTICE", "ENDED"] }, startDate: { lte: elapsedEnd }, endDate: { gte: start } }, select: { startDate: true, endDate: true, moveOutDate: true, endedAt: true, status: true } }),
@@ -250,6 +250,7 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
       title: p.title,
       rentBilledPaise: sum((x) => x.rentPaise),
       maintenanceBilledPaise: sum((x) => x.maintenancePaise),
+      utilitiesBilledPaise: sum((x) => x.utilitiesPaise),
       receivedPaise: paid._sum.amountPaise ?? 0,
       creditsPaise: sum((x) => x.creditPaise),
       lateFeesPaise: sum((x) => x.lateFeePaise),
@@ -259,7 +260,7 @@ export async function ownerIncomeReport(ownerId: string, fy: number, propertyId?
       vacantDays: Math.max(0, trackedDays - covered.size),
     });
   }
-  const keys = ["rentBilledPaise", "maintenanceBilledPaise", "receivedPaise", "creditsPaise", "lateFeesPaise", "depositDeductionsPaise", "outstandingPaise", "occupiedDays", "vacantDays"] as const;
+  const keys = ["rentBilledPaise", "maintenanceBilledPaise", "utilitiesBilledPaise", "receivedPaise", "creditsPaise", "lateFeesPaise", "depositDeductionsPaise", "outstandingPaise", "occupiedDays", "vacantDays"] as const;
   const totals = Object.fromEntries(keys.map((k) => [k, rowsOut.reduce((a, r) => a + r[k], 0)])) as OwnerIncomeReportDTO["totals"];
   return { fy, fyLabel: fyLabel(fy), from, to, rows: rowsOut, totals, generatedAt: new Date().toISOString() };
 }
@@ -275,8 +276,8 @@ export const toCsv = (header: string[], body: (string | number | null)[][]) => [
 const rupees = (p: number) => (p / 100).toFixed(2);
 
 export function ownerIncomeCsv(r: OwnerIncomeReportDTO) {
-  const head = ["Property", "Rent billed (INR)", "Maintenance billed (INR)", "Received (INR)", "Repair credits (INR)", "Late fees (INR)", "Deposit deductions (INR)", "Outstanding (INR)", "Occupied days", "Vacant days"];
-  const line = (title: string, x: OwnerIncomeReportDTO["totals"]) => [title, rupees(x.rentBilledPaise), rupees(x.maintenanceBilledPaise), rupees(x.receivedPaise), rupees(x.creditsPaise), rupees(x.lateFeesPaise), rupees(x.depositDeductionsPaise), rupees(x.outstandingPaise), x.occupiedDays, x.vacantDays];
+  const head = ["Property", "Rent billed (INR)", "Maintenance billed (INR)", "Utility bills (INR)", "Received (INR)", "Repair credits (INR)", "Late fees (INR)", "Deposit deductions (INR)", "Outstanding (INR)", "Occupied days", "Vacant days"];
+  const line = (title: string, x: OwnerIncomeReportDTO["totals"]) => [title, rupees(x.rentBilledPaise), rupees(x.maintenanceBilledPaise), rupees(x.utilitiesBilledPaise), rupees(x.receivedPaise), rupees(x.creditsPaise), rupees(x.lateFeesPaise), rupees(x.depositDeductionsPaise), rupees(x.outstandingPaise), x.occupiedDays, x.vacantDays];
   return toCsv(head, [...r.rows.map((x) => line(x.title, x)), line("Total", r.totals)]);
 }
 
@@ -286,6 +287,7 @@ export function ownerIncomePdf(r: OwnerIncomeReportDTO, ownerName: string) {
     rows(doc, [
       ["Rent billed", rs(r.totals.rentBilledPaise)],
       ["Maintenance billed", rs(r.totals.maintenanceBilledPaise)],
+      ["Utility bills billed", rs(r.totals.utilitiesBilledPaise)],
       ["Received", rs(r.totals.receivedPaise)],
       ["Repair credits given", rs(r.totals.creditsPaise)],
       ["Late fees billed", rs(r.totals.lateFeesPaise)],
@@ -299,7 +301,7 @@ export function ownerIncomePdf(r: OwnerIncomeReportDTO, ownerName: string) {
         { label: "Property", width: 0.28 }, { label: "Billed", width: 0.14, align: "right" }, { label: "Received", width: 0.14, align: "right" },
         { label: "Credits", width: 0.12, align: "right" }, { label: "Outstanding", width: 0.14, align: "right" }, { label: "Occupied / vacant days", width: 0.18, align: "right" },
       ],
-      r.rows.map((x) => [x.title, rs(x.rentBilledPaise + x.maintenanceBilledPaise + x.lateFeesPaise), rs(x.receivedPaise), rs(x.creditsPaise), rs(x.outstandingPaise), `${x.occupiedDays} / ${x.vacantDays}`]),
+      r.rows.map((x) => [x.title, rs(x.rentBilledPaise + x.maintenanceBilledPaise + x.utilitiesBilledPaise + x.lateFeesPaise), rs(x.receivedPaise), rs(x.creditsPaise), rs(x.outstandingPaise), `${x.occupiedDays} / ${x.vacantDays}`]),
     );
     footer(doc, `Generated ${day(r.generatedAt)} from invoices and payments recorded in HomeLedger (rent invoices only; deposits are not income). Vacant days count only the part of the year that has passed, from the day each home was added.  Not tax advice. Amounts in Indian rupees.`);
   });

@@ -319,3 +319,16 @@ EXCEPTION WHEN insufficient_privilege OR feature_not_supported OR undefined_file
   RAISE NOTICE 'pg_trgm not available; listing search runs without trigram indexes';
 END;
 $$;
+
+-- ===========================================================================
+-- Utility bills on rent invoices (2026-12-29)
+-- ===========================================================================
+
+-- A utility bill is always a positive amount, and an invoice's utility total never goes below zero.
+-- utilityChargeInputSchema checks the amount first for a clear message.
+ALTER TABLE "utility_charges" DROP CONSTRAINT IF EXISTS "utility_charges_amount_positive";
+ALTER TABLE "utility_charges" ADD CONSTRAINT "utility_charges_amount_positive"
+  CHECK ("amountPaise" > 0);
+ALTER TABLE "rent_invoices" DROP CONSTRAINT IF EXISTS "rent_invoices_utilities_nonnegative";
+ALTER TABLE "rent_invoices" ADD CONSTRAINT "rent_invoices_utilities_nonnegative"
+  CHECK ("utilitiesPaise" >= 0);
