@@ -244,7 +244,12 @@ export type ListingSearchQuery = z.input<typeof listingSearchSchema>;
 export const savedSearchInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   filters: listingSearchSchema.omit({ page: true, pageSize: true }).partial(),
+  /** Alerts: notify me when a new home matches (bell, push, and email unless turned off). On by default. */
+  alerts: z.boolean().default(true),
 });
+export const savedSearchUpdateSchema = z
+  .object({ name: z.string().trim().min(1).max(80).optional(), alerts: z.boolean().optional() })
+  .refine((v) => v.name !== undefined || v.alerts !== undefined, { message: "Nothing to change" });
 
 // ---------- Enquiries ----------
 export const enquiryInputSchema = z.object({

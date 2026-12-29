@@ -243,6 +243,8 @@ export interface SavedSearchDTO {
   id: string;
   name: string;
   filters: Record<string, unknown>;
+  /** Alerts on: a new home matching these filters sends a notification. */
+  alerts: boolean;
   createdAt: string;
 }
 
