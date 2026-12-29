@@ -332,3 +332,16 @@ ALTER TABLE "utility_charges" ADD CONSTRAINT "utility_charges_amount_positive"
 ALTER TABLE "rent_invoices" DROP CONSTRAINT IF EXISTS "rent_invoices_utilities_nonnegative";
 ALTER TABLE "rent_invoices" ADD CONSTRAINT "rent_invoices_utilities_nonnegative"
   CHECK ("utilitiesPaise" >= 0);
+
+-- ===========================================================================
+-- Owner-tenant messages (2026-12-29)
+-- ===========================================================================
+
+-- A message has text, within the limit messageSendSchema checks first (MESSAGE_MAX_LENGTH) and room for the
+-- "[removed: account closed]" placeholder. A conversation is between two different accounts.
+ALTER TABLE "messages" DROP CONSTRAINT IF EXISTS "messages_body_length";
+ALTER TABLE "messages" ADD CONSTRAINT "messages_body_length"
+  CHECK (char_length("body") BETWEEN 1 AND 2000);
+ALTER TABLE "conversations" DROP CONSTRAINT IF EXISTS "conversations_two_people";
+ALTER TABLE "conversations" ADD CONSTRAINT "conversations_two_people"
+  CHECK ("ownerId" <> "tenantId");

@@ -90,7 +90,7 @@ export const ACCOUNT_CLOSURE_ERASES = [
   "Your name, email address, phone number and password, replaced with \"Deleted user\"",
   "Your verification documents and their numbers (PAN, last 4 digits, income), and your references",
   "Your UPI ID, saved searches, notifications and email preferences",
-  "Your enquiry messages and any score you are sharing",
+  "Your enquiry messages, the messages you sent to owners or tenants, and any score you are sharing",
   "Your live listings (owners), which are taken down",
 ] as const;
 export const ACCOUNT_CLOSURE_KEEPS = [
