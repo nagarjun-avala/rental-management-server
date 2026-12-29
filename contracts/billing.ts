@@ -32,6 +32,19 @@ export type PayoutAccountStatus = (typeof PAYOUT_ACCOUNT_STATUSES)[number];
 export const LEDGER_ACCOUNTS = ["TENANT_RECEIVABLE", "OWNER_RENT", "DEPOSIT_HELD", "OWNER_RECEIVED", "GATEWAY_CLEARING", "GATEWAY_FEES", "CONVENIENCE_FEES", "REPAIR_CREDIT", "OWNER_DEDUCTIONS"] as const;
 export type LedgerAccount = (typeof LEDGER_ACCOUNTS)[number];
 
+/** Utility bills an owner can pass on to the tenant on a rent invoice. Keep in sync with prisma UtilityKind. */
+export const UTILITY_KINDS = ["ELECTRICITY", "WATER", "SOCIETY", "GAS", "OTHER"] as const;
+export type UtilityKind = (typeof UTILITY_KINDS)[number];
+export const UTILITY_LABELS: Record<UtilityKind, string> = {
+  ELECTRICITY: "Electricity",
+  WATER: "Water",
+  SOCIETY: "Society charges",
+  GAS: "Gas",
+  OTHER: "Other bill",
+};
+/** "Electricity" or "Electricity · 1 to 30 Nov, 212 units". */
+export const utilityLabel = (c: { kind: UtilityKind; note: string | null }) => (c.note ? `${UTILITY_LABELS[c.kind]} · ${c.note}` : UTILITY_LABELS[c.kind]);
+
 export const BILLING_LABELS: Record<string, string> = {
   ISSUED: "Due",
   PARTLY_PAID: "Partly paid",
@@ -86,6 +99,8 @@ export const BILLING_LABELS: Record<string, string> = {
   DEPOSIT_CREDIT_SETTLED: "Repair credit returned with deposit",
   DEPOSIT_REFUND: "Deposit refunded",
   DEPOSIT_TO_RENT: "Rent paid from deposit",
+  UTILITY_CHARGE: "Utility bill",
+  UTILITY_REMOVED: "Utility bill removed",
 };
 export const billingLabel = (v: string) => BILLING_LABELS[v] ?? v;
 
@@ -132,6 +147,22 @@ export const UTR_RE = /^[0-9]{12}$/;
 
 export const rejectPaymentSchema = z.object({ reason: z.string().trim().min(3).max(300) });
 export const voidInvoiceSchema = z.object({ reason: z.string().trim().min(3).max(300) });
+
+/**
+ * Owner adds a utility bill. invoiceId = an open rent invoice of this lease that isn't past its due date;
+ * leave it out (or null) to add the bill to the next rent invoice when it is issued.
+ */
+export const utilityChargeInputSchema = z
+  .object({
+    leaseId: z.string().min(1).max(40),
+    invoiceId: z.string().min(1).max(40).nullish().transform((v) => v ?? null),
+    kind: z.enum(UTILITY_KINDS),
+    amountPaise: z.number().int().positive().max(10_000_000_00, "That's more than ₹1 crore"),
+    note: z.string().trim().max(120).optional().nullable().transform((v) => v || null),
+  })
+  .refine((v) => v.kind !== "OTHER" || v.note, { message: "Say what the bill is for", path: ["note"] });
+export type UtilityChargeInput = z.input<typeof utilityChargeInputSchema>;
+export const utilityChargeListQuerySchema = z.object({ leaseId: z.string().min(1).max(40) });
 
 /** Sent by the browser after Razorpay Checkout succeeds. */
 export const verifyCheckoutSchema = z.object({
@@ -238,6 +269,9 @@ export interface InvoiceDTO {
   depositPaise: number;
   creditPaise: number;
   lateFeePaise: number;
+  /** Utility bills (electricity, water, society...) the owner added to this invoice; listed in `utilities`. */
+  utilitiesPaise: number;
+  utilities: UtilityChargeDTO[];
   /** Most late fee this invoice can carry under the lease's cap; null when the lease has no cap (RENT invoices only). */
   lateFeeCapPaise: number | null;
   totalPaise: number;
@@ -267,6 +301,28 @@ export interface InvoiceDTO {
   onlinePayable: boolean;
   /** Set when the owner takes rent by UPI and something is outstanding: what the tenant's UPI app needs. */
   upi: { payeeId: string; payeeName: string } | null;
+}
+
+export interface UtilityChargeDTO {
+  id: string;
+  leaseId: string;
+  /** null = waiting for the next rent invoice. */
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  kind: UtilityKind;
+  note: string | null;
+  /** utilityLabel(): "Electricity · 1 to 30 Nov". */
+  label: string;
+  amountPaise: number;
+  createdAt: string;
+  /** Owner can still remove it: waiting, or on an unpaid-enough open invoice. */
+  removable: boolean;
+}
+
+export interface UtilityChargeListDTO {
+  items: UtilityChargeDTO[];
+  /** Bills waiting for the next rent invoice. */
+  pendingPaise: number;
 }
 
 export interface RentUpiDTO {

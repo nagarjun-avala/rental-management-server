@@ -14,6 +14,7 @@ import { prisma } from "../../lib/prisma";
 import { lateFeeFor, planInvoices } from "./schedule";
 import { lockLease, planForInvoice, recordCreditUse, restoreCredits } from "../maintenance/credit";
 import { runDailyMaintenance } from "../maintenance/jobs";
+import { attachPending, pendingFor } from "./utilities";
 import { queueScoreRefresh } from "../scores/hooks";
 import { notifyInvoicesIssued, notifyPaymentCaptured, sendRentReminders } from "./notifications";
 
@@ -64,12 +65,16 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
       await prisma.$transaction(async (tx) => {
         // Phase 3: approved repair credit comes off rent invoices (capped, oldest credit first).
         let uses: { creditId: string; amountPaise: number }[] = [];
+        // Utility bills the owner left waiting for the next rent invoice.
+        let bills: Awaited<ReturnType<typeof pendingFor>> = [];
         if (p.kind === "RENT") {
           await lockLease(tx, lease.id);
           uses = await planForInvoice(tx, lease, p.periodStart, gross);
+          bills = await pendingFor(tx, lease.id);
         }
         const credit = uses.reduce((s, u) => s + u.amountPaise, 0);
-        const total = gross - credit;
+        const utilities = bills.reduce((s, b) => s + b.amountPaise, 0);
+        const total = gross + utilities - credit;
         const issuedAt = opts.backdate ? p.issueOn : new Date();
         const inv = await tx.rentInvoice.create({
           data: {
@@ -82,6 +87,7 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
             maintenancePaise: p.maintenancePaise,
             depositPaise: p.depositPaise,
             creditPaise: credit,
+            utilitiesPaise: utilities,
             totalPaise: total,
             billedDays: p.billedDays,
             monthDays: p.monthDays,
@@ -105,6 +111,7 @@ export async function billLease(lease: Lease, asOf = istToday(), opts: { backdat
               : [["TENANT_RECEIVABLE", gross], ["OWNER_RENT", -gross]],
         });
         await recordCreditUse(tx, inv, uses);
+        await attachPending(tx, bills, inv);
         // Backdated months come in a batch at acceptance and are already listed there; seed runs notify no one.
         if (!opts.backdate && !p.backdated && total > 0) toNotify.push(inv.id);
       });

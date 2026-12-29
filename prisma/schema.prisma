@@ -438,6 +438,7 @@ model Lease {
   updatedAt          DateTime       @updatedAt
 
   invoices           RentInvoice[]
+  utilityCharges     UtilityCharge[]
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
   tickets            Ticket[]
@@ -663,10 +664,12 @@ model RentInvoice {
   /// Phase 3: approved tenant repair credit applied to this invoice.
   creditPaise      Int           @default(0)
   lateFeePaise     Int           @default(0)
+  /// Utility bills (electricity, water, society...) the owner added to this rent invoice. Sum of its utilityCharges.
+  utilitiesPaise   Int           @default(0)
   /// Backdated lease: this month's rent fell due before the tenant accepted the lease. Its due date is moved to
   /// the acceptance day, it never accrues late fees and it is left out of the HomeTrust score (we didn't see it happen).
   backdated        Boolean       @default(false)
-  /// rent + maintenance + deposit + lateFee - credit. Kept in step by the billing service.
+  /// rent + maintenance + deposit + utilities + lateFee - credit. Kept in step by the billing service.
   totalPaise       Int
   paidPaise        Int           @default(0)
   status           InvoiceStatus @default(ISSUED)
@@ -686,11 +689,42 @@ model RentInvoice {
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
   credits            InvoiceCredit[]
+  utilityCharges     UtilityCharge[]
 
   @@unique([leaseId, kind, periodStart])
   @@index([status, dueDate])
   @@index([leaseId, periodStart])
   @@map("rent_invoices")
+}
+
+enum UtilityKind {
+  ELECTRICITY
+  WATER
+  SOCIETY
+  GAS
+  OTHER
+}
+
+/// A utility bill the owner passes on to the tenant. Added straight to an open rent invoice (before its due date),
+/// or left waiting (invoiceId null) and added to the next rent invoice when it is issued.
+/// Ledger: Dr TENANT_RECEIVABLE / Cr OWNER_RENT when it lands on an invoice, reversed if the owner removes it.
+model UtilityCharge {
+  id          String       @id @default(cuid())
+  leaseId     String
+  lease       Lease        @relation(fields: [leaseId], references: [id])
+  invoiceId   String?
+  invoice     RentInvoice? @relation(fields: [invoiceId], references: [id])
+  kind        UtilityKind
+  /// e.g. "1 to 30 Nov, 212 units". Required for OTHER.
+  note        String?
+  amountPaise Int
+  createdById String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([leaseId, invoiceId])
+  @@index([invoiceId])
+  @@map("utility_charges")
 }
 
 /// ONLINE goes through the payment gateway. OFFLINE is cash, UPI or a bank transfer straight to the owner, recorded in the app.
