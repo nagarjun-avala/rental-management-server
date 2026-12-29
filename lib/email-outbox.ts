@@ -17,6 +17,7 @@ import { renderEmail, type EmailContent } from "./email-template";
 import { resetEmailContent } from "../modules/auth/password";
 import { emailChangeContent } from "../modules/auth/email-change";
 import { securityNoticeContent } from "../modules/admin/two-factor";
+import { inviteEmailContent } from "../modules/invites/email";
 import { logger } from "./logger";
 import { emailEnabled, mailTransport, PermanentEmailError } from "./mailer";
 import { prisma } from "./prisma";
@@ -71,6 +72,7 @@ async function deliver(id: string) {
       auditLog: { include: { admin: { select: { name: true } } } },
       user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
       admin: { select: { id: true, email: true, name: true, isActive: true } },
+      invite: { include: { owner: { select: { name: true, isActive: true } }, listing: { select: { property: { select: { title: true, locality: true, city: true } } } } } },
     },
   });
   if (!d || d.status !== "SENDING") return "gone" as const;
@@ -79,6 +81,11 @@ async function deliver(id: string) {
     await prisma.emailDelivery.update({ where: { id }, data: { status: "SKIPPED", error: why } });
     return "skipped" as const;
   };
+  // Invites go to someone who has no account yet.
+  if (d.inviteId) {
+    const c = d.invite && d.toEmail ? inviteEmailContent(d.invite, d.toEmail) : null;
+    return c ? send(id, d, c) : skip("Invite used, cancelled or expired");
+  }
   // Owners and tenants, or an admin (account emails only). role "ADMIN" points links at the admin console.
   const account = d.user ?? (d.admin ? { ...d.admin, role: "ADMIN" } : null);
   if (!account) return skip("No recipient");
@@ -119,6 +126,15 @@ async function deliver(id: string) {
     };
   } else {
     return skip("Nothing to send");
+  }
+  return send(id, d, content);
+}
+
+async function send(id: string, d: { attempts: number; type: string }, content: EmailContent) {
+  const transport = mailTransport();
+  if (!transport) {
+    await prisma.emailDelivery.update({ where: { id }, data: { status: "QUEUED", attempts: { decrement: 1 } } });
+    return "paused" as const;
   }
   const msg = renderEmail(content);
   try {

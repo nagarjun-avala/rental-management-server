@@ -268,12 +268,7 @@ export function lateFeeCapIssue(v: { lateFeeCapType: string; lateFeeCapBps: numb
   return null;
 }
 
-export const leaseInputSchema = z
-  .object({
-    listingId: id,
-    /** Tenant is identified by email; they must already have a tenant account. */
-    tenantEmail: z.string().trim().toLowerCase().email(),
-    enquiryId: id.optional(),
+const leaseTermShape = {
     startDate: isoDate,
     endDate: isoDate,
     rentPaise: intPaise.positive(),
@@ -299,13 +294,47 @@ export const leaseInputSchema = z
     ackHoursNormal: z.number().int().min(1).max(168).default(48),
     depositRefundDays: z.number().int().min(1).max(90).default(30),
     terms: z.string().trim().max(20000).default(""),
+};
+
+type TermsCheck = { startDate: Date; endDate: Date; lateFeeCapType: (typeof LATE_FEE_CAP_TYPES)[number]; lateFeeCapBps: number; lateFeeCapPaise: number };
+const checkTerms = (v: TermsCheck, ctx: z.RefinementCtx) => {
+  if (v.endDate <= v.startDate) ctx.addIssue({ code: "custom", message: "End date must be after start date", path: ["endDate"] });
+  const issue = lateFeeCapIssue(v);
+  if (issue) ctx.addIssue({ code: "custom", ...issue });
+};
+
+export const leaseInputSchema = z
+  .object({
+    listingId: id,
+    /** Tenant is identified by email; they must already have a tenant account (else invite them). */
+    tenantEmail: z.string().trim().toLowerCase().email(),
+    enquiryId: id.optional(),
+    ...leaseTermShape,
   })
-  .refine((v) => v.endDate > v.startDate, { message: "End date must be after start date", path: ["endDate"] })
-  .superRefine((v, ctx) => {
-    const issue = lateFeeCapIssue(v);
-    if (issue) ctx.addIssue({ code: "custom", ...issue });
-  });
+  .superRefine(checkTerms);
 export type LeaseInput = z.infer<typeof leaseInputSchema>;
+
+/** Just the lease's terms: a renewal of an existing lease (POST /leases/:id/renew). */
+export const leaseTermsSchema = z.object(leaseTermShape).superRefine(checkTerms);
+export type LeaseTermsInput = z.infer<typeof leaseTermsSchema>;
+
+/** Invite someone without a tenant account yet, by email, mobile number or both (POST /invites). */
+export const inviteInputSchema = z
+  .object({
+    listingId: id,
+    name: z.string().trim().max(80).optional(),
+    email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254).optional(),
+    phone: indianPhone.optional(),
+    ...leaseTermShape,
+  })
+  .superRefine((v, ctx) => {
+    checkTerms(v, ctx);
+    if (!v.email && !v.phone) ctx.addIssue({ code: "custom", message: "Enter their email or mobile number", path: ["email"] });
+  });
+export type InviteInput = z.infer<typeof inviteInputSchema>;
+
+/** A renewal can be drafted once the lease is this close to its end date (or has ended). */
+export const RENEWAL_WINDOW_DAYS = 90;
 
 export const leaseNoticeSchema = z.object({
   /** Last day of tenancy requested by whoever gives notice. */

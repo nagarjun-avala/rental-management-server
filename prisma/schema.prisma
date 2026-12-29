@@ -114,6 +114,7 @@ model User {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
+  tenantInvites   TenantInvite[] @relation("InviteOwner")
   refreshTokens   RefreshToken[]
   passwordResets  PasswordResetToken[]
   emailChanges    EmailChangeRequest[]
@@ -330,6 +331,8 @@ model Listing {
   enquiries Enquiry[]
   leases    Lease[]
   reports   ListingReport[]
+  invites TenantInvite[]
+
 
   @@index([kind, status, pricePaise])
   @@index([propertyId])
@@ -415,6 +418,15 @@ model Lease {
   terms              String         @default("")
   /// Phase 2+: generated agreement PDF in object storage.
   agreementKey       String?
+  /// Renewal: the lease this one follows on from (same property and tenant).
+  renewedFromId      String?
+  renewedFrom        Lease?         @relation("LeaseRenewal", fields: [renewedFromId], references: [id])
+  renewals           Lease[]        @relation("LeaseRenewal")
+  /// Set on a lease once the tenant accepts its renewal: it runs to its end date, then the renewal takes over.
+  renewedAt          DateTime?
+  /// Renewal: the earlier lease's deposit stays held against this one, so only any increase is billed.
+  depositCarried     Boolean        @default(false)
+  invite             TenantInvite?
   sentAt             DateTime?
   tenantAcceptedAt   DateTime?
   noticeGivenAt      DateTime?
@@ -426,6 +438,7 @@ model Lease {
   updatedAt          DateTime       @updatedAt
 
   invoices           RentInvoice[]
+  utilityCharges     UtilityCharge[]
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
   tickets            Ticket[]
@@ -439,7 +452,44 @@ model Lease {
   @@index([ownerId, status])
   @@index([tenantId, status])
   @@index([propertyId, status])
+  @@index([renewedFromId])
   @@map("leases")
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  CANCELLED
+}
+
+/// An owner's offer to someone without a tenant account yet. When they join and open the link, the lease is
+/// created from `terms` and sent to them. The contact details are erased once the invite is used or cancelled.
+model TenantInvite {
+  id         String       @id @default(cuid())
+  status     InviteStatus @default(PENDING)
+  ownerId    String
+  owner      User         @relation("InviteOwner", fields: [ownerId], references: [id])
+  listingId  String
+  listing    Listing      @relation(fields: [listingId], references: [id])
+  name       String?
+  email      String?
+  /// 10 digits, without +91.
+  phone      String?
+  /// The lease fields (contracts/schemas.ts leaseTermsSchema) to create the lease with.
+  terms      Json
+  expiresAt  DateTime
+  emailedAt  DateTime?
+  acceptedAt DateTime?
+  leaseId    String?      @unique
+  lease      Lease?       @relation(fields: [leaseId], references: [id])
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  deliveries EmailDelivery[]
+
+  @@index([ownerId, createdAt])
+  @@index([listingId, status])
+  @@map("tenant_invites")
 }
 
 enum ReportReason {
@@ -614,10 +664,12 @@ model RentInvoice {
   /// Phase 3: approved tenant repair credit applied to this invoice.
   creditPaise      Int           @default(0)
   lateFeePaise     Int           @default(0)
+  /// Utility bills (electricity, water, society...) the owner added to this rent invoice. Sum of its utilityCharges.
+  utilitiesPaise   Int           @default(0)
   /// Backdated lease: this month's rent fell due before the tenant accepted the lease. Its due date is moved to
   /// the acceptance day, it never accrues late fees and it is left out of the HomeTrust score (we didn't see it happen).
   backdated        Boolean       @default(false)
-  /// rent + maintenance + deposit + lateFee - credit. Kept in step by the billing service.
+  /// rent + maintenance + deposit + utilities + lateFee - credit. Kept in step by the billing service.
   totalPaise       Int
   paidPaise        Int           @default(0)
   status           InvoiceStatus @default(ISSUED)
@@ -637,11 +689,42 @@ model RentInvoice {
   payments           Payment[]
   ledgerTransactions LedgerTransaction[]
   credits            InvoiceCredit[]
+  utilityCharges     UtilityCharge[]
 
   @@unique([leaseId, kind, periodStart])
   @@index([status, dueDate])
   @@index([leaseId, periodStart])
   @@map("rent_invoices")
+}
+
+enum UtilityKind {
+  ELECTRICITY
+  WATER
+  SOCIETY
+  GAS
+  OTHER
+}
+
+/// A utility bill the owner passes on to the tenant. Added straight to an open rent invoice (before its due date),
+/// or left waiting (invoiceId null) and added to the next rent invoice when it is issued.
+/// Ledger: Dr TENANT_RECEIVABLE / Cr OWNER_RENT when it lands on an invoice, reversed if the owner removes it.
+model UtilityCharge {
+  id          String       @id @default(cuid())
+  leaseId     String
+  lease       Lease        @relation(fields: [leaseId], references: [id])
+  invoiceId   String?
+  invoice     RentInvoice? @relation(fields: [invoiceId], references: [id])
+  kind        UtilityKind
+  /// e.g. "1 to 30 Nov, 212 units". Required for OTHER.
+  note        String?
+  amountPaise Int
+  createdById String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([leaseId, invoiceId])
+  @@index([invoiceId])
+  @@map("utility_charges")
 }
 
 /// ONLINE goes through the payment gateway. OFFLINE is cash, UPI or a bank transfer straight to the owner, recorded in the app.
@@ -1235,7 +1318,7 @@ enum EmailStatus {
 /// QUEUED rows (lib/email-outbox.ts) with retries, so a crash or provider outage doesn't lose an email.
 model EmailDelivery {
   id              String              @id @default(cuid())
-  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId is set (CHECK in prisma/safeguards.sql).
+  /// Exactly one of notificationId / passwordResetId / emailChangeId / auditLogId / inviteId is set (CHECK in prisma/safeguards.sql).
   notificationId  String?             @unique
   notification    Notification?       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   /// Password reset emails have no in-app notification: the link is rebuilt from the row at send time.
@@ -1247,7 +1330,10 @@ model EmailDelivery {
   /// Admin security notices (2FA turned on/off or reset, recovery code used, temporary password set): the email is built from the audit entry.
   auditLogId      String?
   auditLog        AdminAuditLog?      @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
-  /// Exactly one of userId / adminId is set (CHECK in prisma/safeguards.sql). Admins only get account emails.
+  /// Invitation to join: goes to someone with no account yet (toEmail), so it has no userId or adminId.
+  inviteId        String?
+  invite          TenantInvite?       @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  /// Exactly one of userId / adminId is set, except for invites (CHECK in prisma/safeguards.sql). Admins only get account emails.
   userId          String?
   user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
   adminId         String?

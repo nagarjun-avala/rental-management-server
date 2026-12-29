@@ -66,6 +66,18 @@ function redis(): Redis | null {
   return client;
 }
 
+/**
+ * Close the rate limiters' Redis connection. Scripts that import route modules (the dev seed) open it as a side
+ * effect of creating the limiters, and an open connection keeps Node running after the script is done.
+ */
+export async function closeRateLimitRedis() {
+  const c = client;
+  client = undefined;
+  health = null;
+  if (!c) return;
+  await c.quit().catch(() => c.disconnect());
+}
+
 /** Fixed-window counter in Redis: SET NX with the window's expiry, then INCR. Works on Redis 6+ and Valkey. */
 export class RedisWindowStore implements Store {
   localKeys = false;
@@ -211,6 +223,9 @@ export const loginAccountLimiter = limiter("login-account", {
 
 /** New accounts per IP (limits probing which emails already have an account). */
 export const signupLimiter = limiter("signup", { windowMs: 60 * MIN, limit: 10, message: "Too many sign-ups from this network. Try again in an hour." });
+
+/** Invite links are public, so cap how fast one address can try them. */
+export const inviteClaimLimiter = limiter("invite-link", { windowMs: 15 * MIN, limit: 60, message: "Too many tries. Try again in a few minutes." });
 
 /** New draft leases per owner (each one tells the owner whether a tenant email has an account). Use after requireAuth. */
 export const leaseCreateLimiter = limiter("lease-create", {

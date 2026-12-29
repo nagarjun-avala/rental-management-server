@@ -13,10 +13,12 @@ import { adminRouter } from "./modules/admin/routes";
 import { authRouter } from "./modules/auth/routes";
 import { enquiriesRouter } from "./modules/enquiries/routes";
 import { leasesRouter } from "./modules/leases/routes";
+import { invitesRouter } from "./modules/invites/routes";
 import { listingsRouter } from "./modules/listings/routes";
 import { propertiesRouter } from "./modules/properties/routes";
 import { invoicesRouter, paymentsRouter, payoutAccountRouter } from "./modules/billing/routes";
 import { webhooksRouter } from "./modules/billing/webhooks";
+import { utilityChargesRouter } from "./modules/billing/utilities";
 import { savedSearchesRouter } from "./modules/saved-searches/routes";
 import { localUploadsEnabled, uploadsRouter } from "./modules/uploads/routes";
 import { disputesRouter } from "./modules/maintenance/disputes";
@@ -79,6 +81,7 @@ export function createApp() {
   app.use("/enquiries", enquiriesRouter);
   app.use("/saved-searches", savedSearchesRouter);
   app.use("/leases", leasesRouter);
+  app.use("/invites", invitesRouter);
   // Phase 3: /leases/:id/credit, /inspections/:kind, /deposit (after leasesRouter, which owns /leases/:id itself).
   app.use("/leases", moveoutRouter);
   app.use("/tickets", ticketsRouter);
@@ -97,6 +100,7 @@ export function createApp() {
   app.use("/reports", ownerReportsRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/payments", paymentsRouter);
+  app.use("/utility-charges", utilityChargesRouter);
   app.use("/payout-account", payoutAccountRouter);
   app.use("/admin", adminRouter);
 

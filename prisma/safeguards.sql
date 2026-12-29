@@ -32,11 +32,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS "listings_one_live_per_property_kind"
   ON "listings" ("propertyId", "kind")
   WHERE "status" IN ('ACTIVE', 'PAUSED');
 
--- One open lease (pending, active or in notice) per property.
--- modules/leases/routes.ts turns the violation into a 409.
-CREATE UNIQUE INDEX IF NOT EXISTS "leases_one_open_per_property"
+-- One open lease (pending, active or in notice) per property. A renewal is the exception while it waits for the
+-- tenant, and the lease it replaces is once the renewal is accepted (renewedAt): the two then exist side by side
+-- until the older one's end date. modules/leases/routes.ts turns the violation into a 409.
+DROP INDEX IF EXISTS "leases_one_open_per_property";
+CREATE UNIQUE INDEX IF NOT EXISTS "leases_one_current_per_property"
   ON "leases" ("propertyId")
-  WHERE "status" IN ('PENDING_TENANT', 'ACTIVE', 'NOTICE');
+  WHERE "status" IN ('PENDING_TENANT', 'ACTIVE', 'NOTICE') AND "renewedAt" IS NULL
+    AND NOT ("status" = 'PENDING_TENANT' AND "renewedFromId" IS NOT NULL);
+-- One renewal per lease (draft, pending or accepted). Cancelled and declined ones don't count.
+CREATE UNIQUE INDEX IF NOT EXISTS "leases_one_renewal"
+  ON "leases" ("renewedFromId")
+  WHERE "status" <> 'CANCELLED';
+-- One waiting invite per listing.
+CREATE UNIQUE INDEX IF NOT EXISTS "tenant_invites_one_pending_per_listing"
+  ON "tenant_invites" ("listingId")
+  WHERE "status" = 'PENDING';
 
 -- One unfinished online checkout per invoice.
 -- modules/billing/routes.ts turns the violation into a 409.
@@ -245,11 +256,11 @@ ALTER TABLE "kyc_profiles" ADD CONSTRAINT "kyc_profiles_pan_format" CHECK ("pan"
 -- or an admin security notice (an audit log entry: 2FA changes, temporary passwords).
 ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_source";
 ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_source"
-  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId", "auditLogId") = 1);
--- ... and exactly one recipient account: an owner/tenant or an admin.
+  CHECK (num_nonnulls("notificationId", "passwordResetId", "emailChangeId", "auditLogId", "inviteId") = 1);
+-- ... and exactly one recipient account: an owner/tenant or an admin. Invites go to someone with no account.
 ALTER TABLE "email_deliveries" DROP CONSTRAINT IF EXISTS "email_deliveries_one_recipient";
 ALTER TABLE "email_deliveries" ADD CONSTRAINT "email_deliveries_one_recipient"
-  CHECK (num_nonnulls("userId", "adminId") = 1);
+  CHECK (num_nonnulls("userId", "adminId") = CASE WHEN "inviteId" IS NULL THEN 1 ELSE 0 END);
 
 -- ===========================================================================
 -- Account: email changes (Settings → Profile)
@@ -308,3 +319,16 @@ EXCEPTION WHEN insufficient_privilege OR feature_not_supported OR undefined_file
   RAISE NOTICE 'pg_trgm not available; listing search runs without trigram indexes';
 END;
 $$;
+
+-- ===========================================================================
+-- Utility bills on rent invoices (2026-12-29)
+-- ===========================================================================
+
+-- A utility bill is always a positive amount, and an invoice's utility total never goes below zero.
+-- utilityChargeInputSchema checks the amount first for a clear message.
+ALTER TABLE "utility_charges" DROP CONSTRAINT IF EXISTS "utility_charges_amount_positive";
+ALTER TABLE "utility_charges" ADD CONSTRAINT "utility_charges_amount_positive"
+  CHECK ("amountPaise" > 0);
+ALTER TABLE "rent_invoices" DROP CONSTRAINT IF EXISTS "rent_invoices_utilities_nonnegative";
+ALTER TABLE "rent_invoices" ADD CONSTRAINT "rent_invoices_utilities_nonnegative"
+  CHECK ("utilitiesPaise" >= 0);

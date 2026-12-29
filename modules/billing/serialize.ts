@@ -2,6 +2,7 @@ import type { Prisma } from "../../generated/prisma/client";
 import { invoiceNo, lateFeeCapFor, type InvoiceDTO, type PaymentDTO, type PayoutAccountDTO } from "../../contracts";
 import { config } from "../../config";
 import { daysBetween, istToday, ymd } from "../../lib/dates";
+import { utilityDto } from "./utilities";
 
 export const invoiceInclude = {
   lease: {
@@ -17,6 +18,7 @@ export const invoiceInclude = {
     },
   },
   payments: { orderBy: { createdAt: "desc" } },
+  utilityCharges: { orderBy: { createdAt: "asc" } },
 } satisfies Prisma.RentInvoiceInclude;
 export type InvoiceRow = Prisma.RentInvoiceGetPayload<{ include: typeof invoiceInclude }>;
 type PaymentRow = Prisma.PaymentGetPayload<object>;
@@ -89,6 +91,8 @@ export function invoiceDto(i: InvoiceRow, today = istToday()): InvoiceDTO {
     depositPaise: i.depositPaise,
     creditPaise: i.creditPaise,
     lateFeePaise: i.lateFeePaise,
+    utilitiesPaise: i.utilitiesPaise,
+    utilities: i.utilityCharges.map((c) => utilityDto(c, i)),
     lateFeeCapPaise: i.kind === "RENT" ? lateFeeCapFor(i.lease, i.rentPaise) : null,
     totalPaise: i.totalPaise,
     paidPaise: i.paidPaise,

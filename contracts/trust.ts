@@ -378,6 +378,8 @@ export interface OwnerIncomeRow {
   title: string;
   rentBilledPaise: number;
   maintenanceBilledPaise: number;
+  /** Utility bills (electricity, water, society...) added to rent invoices. */
+  utilitiesBilledPaise: number;
   receivedPaise: number;
   creditsPaise: number;
   lateFeesPaise: number;
