@@ -161,6 +161,8 @@ export async function closeAccount(userId: string, password: string, meta: { app
     await tx.savedSearch.deleteMany({ where: { userId } });
     await tx.notification.deleteMany({ where: { userId } });
     await tx.notificationPreference.deleteMany({ where: { userId } });
+    // This phone, and any other, stops getting pushes for the closed account.
+    await tx.pushDevice.deleteMany({ where: { userId } });
     await tx.emailDelivery.updateMany({ where: { userId, status: { in: ["QUEUED", "SENDING"] } }, data: { status: "SKIPPED", error: "Account closed" } });
     await tx.emailDelivery.updateMany({ where: { userId }, data: { toEmail: null } });
     await tx.reference.deleteMany({ where: { tenantId: userId } });
