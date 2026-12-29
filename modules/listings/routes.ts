@@ -23,6 +23,7 @@ import { enquiryDTO, enquiryInclude } from "../enquiries/serialize";
 import { cached, keyOf } from "../../lib/cache";
 import { config } from "../../config";
 import { invalidateListings, LISTING_NS, SEARCH_NS } from "./cache";
+import { queueSavedSearchAlerts } from "../saved-searches/alerts";
 import { buildSearch, ownerRatingWhere } from "./search";
 import { listingDTO, listingInclude } from "./serialize";
 import { z } from "zod";
@@ -234,6 +235,8 @@ listingsRouter.post("/:id/status", requireAuth, requireRole("OWNER"), async (req
     include: listingInclude,
   });
   await invalidateListings();
+  // A home going live for the first time alerts tenants whose saved searches match it (in the background).
+  if (status === "ACTIVE" && !l.publishedAt) queueSavedSearchAlerts(l.id);
   res.json(await listingDTO(updated, true));
 });
 
