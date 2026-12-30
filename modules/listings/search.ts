@@ -1,5 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client";
-import type { ListingSearch } from "../../contracts";
+import { searchBounds, type ListingSearch } from "../../contracts";
 import { prisma } from "../../lib/prisma";
 
 /** Builds the Prisma query for public listing search. Only ACTIVE listings on live properties are searchable. */
@@ -10,6 +10,11 @@ export function buildSearch(f: ListingSearch): { where: Prisma.ListingWhereInput
   if (f.city) property.city = { equals: f.city, mode: "insensitive" };
   if (f.locality) property.locality = { contains: f.locality, mode: "insensitive" };
   if (f.minBedrooms != null) property.bedrooms = { gte: f.minBedrooms };
+  const box = searchBounds(f);
+  if (box) {
+    property.latitude = { gte: box.south, lte: box.north };
+    property.longitude = { gte: box.west, lte: box.east };
+  }
   if (f.propertyTypes?.length) property.type = { in: f.propertyTypes };
   if (f.furnishing?.length) property.furnishing = { in: f.furnishing };
 

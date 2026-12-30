@@ -156,3 +156,73 @@ describe("search", () => {
     expect((await api().delete(`/saved-searches/${s.body.id}`).auth(t.token, { type: "bearer" })).status).toBe(204);
   });
 });
+
+describe("map search", () => {
+  beforeEach(resetDb);
+
+  async function seed() {
+    const o = await signup("OWNER");
+    // Indiranagar and Whitefield (Bengaluru), Baner (Pune) and one home with no pin.
+    const a = await createProperty(o.token, { city: "Bengaluru", locality: "Indiranagar", latitude: 12.97194, longitude: 77.64115 });
+    const b = await createProperty(o.token, { city: "Bengaluru", locality: "Whitefield", latitude: 12.96981, longitude: 77.74997, bedrooms: 3 });
+    const c = await createProperty(o.token, { city: "Pune", locality: "Baner", latitude: 18.55902, longitude: 73.78678 });
+    const d = await createProperty(o.token, { city: "Bengaluru", locality: "Jayanagar" });
+    const la = await createRentListing(o.token, a.id, { rentPaise: 35_000_00 });
+    const lb = await createRentListing(o.token, b.id, { rentPaise: 55_000_00 });
+    const lc = await createRentListing(o.token, c.id, { rentPaise: 18_000_00 });
+    const ld = await createRentListing(o.token, d.id, { rentPaise: 25_000_00 });
+    return { o, a, la, lb, lc, ld };
+  }
+  const blr = "north=13.2&south=12.8&east=77.8&west=77.4";
+
+  it("returns pins with rounded coordinates and counts homes without a pin", async () => {
+    const { la, lb, lc } = await seed();
+    const res = await api().get("/listings/map?sort=price_asc");
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(3);
+    expect(res.body.unpinned).toBe(1);
+    expect(res.body.pins.map((p: { id: string }) => p.id)).toEqual([lc.id, la.id, lb.id]);
+    expect(res.body.pins[1]).toMatchObject({ latitude: 12.97, longitude: 77.64, pricePaise: 35_000_00, locality: "Indiranagar", city: "Bengaluru", kind: "RENT" });
+    expect(JSON.stringify(res.body)).not.toContain("addressLine");
+  });
+
+  it("filters the map and the list by the map box, together with other filters", async () => {
+    const { la, lb } = await seed();
+    const map = await api().get(`/listings/map?${blr}`);
+    expect(map.body.pins.map((p: { id: string }) => p.id).sort()).toEqual([la.id, lb.id].sort());
+    expect(map.body).toMatchObject({ total: 2, unpinned: 0 });
+    const list = await api().get(`/listings?${blr}&minBedrooms=3`);
+    expect(list.body.items.map((i: { id: string }) => i.id)).toEqual([lb.id]);
+    expect(list.body.total).toBe(1);
+  });
+
+  it("rejects a partial or upside-down map box", async () => {
+    expect((await api().get("/listings/map?north=13&south=12")).status).toBe(400);
+    expect((await api().get("/listings?north=12&south=13&east=78&west=77")).status).toBe(400);
+    expect((await api().get("/listings?north=13&south=12&east=77&west=78")).status).toBe(400);
+    expect((await api().get("/listings/map?north=200&south=12&east=78&west=77")).status).toBe(400);
+  });
+
+  it("lets owners move or remove a pin, and the map follows", async () => {
+    const { o, a, la } = await seed();
+    expect((await api().get(`/listings/map?${blr}`)).body.total).toBe(2);
+    const half = await api().patch(`/properties/${a.id}`).auth(o.token, { type: "bearer" }).send({ latitude: 12.9 });
+    expect(half.status).toBe(400);
+    const off = await api().patch(`/properties/${a.id}`).auth(o.token, { type: "bearer" }).send({ latitude: null, longitude: null });
+    expect(off.status).toBe(200);
+    expect(off.body).toMatchObject({ latitude: null, longitude: null });
+    const after = await api().get(`/listings/map?${blr}`);
+    expect(after.body.pins.map((p: { id: string }) => p.id)).not.toContain(la.id);
+    expect((await api().get("/listings/map")).body.unpinned).toBe(2);
+    const moved = await api().patch(`/properties/${a.id}`).auth(o.token, { type: "bearer" }).send({ latitude: 12.95, longitude: 77.6 });
+    expect(moved.status).toBe(200);
+    expect((await api().get(`/listings/map?${blr}`)).body.pins.map((p: { id: string }) => p.id)).toContain(la.id);
+  });
+
+  it("keeps a map box in a saved search", async () => {
+    const t = await signup("TENANT");
+    const s = await api().post("/saved-searches").auth(t.token, { type: "bearer" }).send({ name: "Near office", filters: { north: 13.2, south: 12.8, east: 77.8, west: 77.4 } });
+    expect(s.status).toBe(201);
+    expect(s.body.filters).toMatchObject({ north: 13.2, south: 12.8, east: 77.8, west: 77.4 });
+  });
+});

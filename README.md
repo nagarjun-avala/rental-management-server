@@ -195,7 +195,7 @@ Optional per admin (the console nudges admins without it). TOTP authenticator ap
 | What | Where | TTL | Cleared when |
 |---|---|---|---|
 | Platform settings (repair credit cap default) | memory of each process | 60s | an admin saves settings (`PUT /admin/settings`) |
-| Public search (`GET /listings`), keyed by the filters and, for "homes I qualify for", the score used | Redis or memory | 30s | a listing is created, edited or changes status; a property is edited, deleted or its photos or credit cap change; an admin takes a listing down or restores it; a lease lets or ends; home ratings are revealed; platform settings change |
+| Public search (`GET /listings`) and map pins (`GET /listings/map`), keyed by the filters and, for "homes I qualify for", the score used | Redis or memory | 30s | a listing is created, edited or changes status; a property is edited, deleted or its photos or credit cap change; an admin takes a listing down or restores it; a lease lets or ends; home ratings are revealed; platform settings change |
 | Listing page (`GET /listings/:id`) as anyone but its owner sees it | Redis or memory | 60s | same as search |
 | HomeTrust score (`GET /scores/me`, the owner's view of a tenant, admin view) | Redis or memory | 60s | the user's score is recomputed (every new or voided score event goes through it) |
 
@@ -238,7 +238,7 @@ Every request from a frontend carries `X-HomeLedger-App: tenant | owner | admin`
 |---|---|
 | `/auth` | Register, login, refresh, logout, `me` for owners and tenants. Short-lived JWT access token plus a rotating, hashed refresh token in an httpOnly cookie; reuse of an old refresh token revokes the session family. Passwords: `POST /auth/password/forgot` (always 202, same answer for any email), `/password/reset` (one-time emailed link, 30 minutes, signs out everywhere) and `/password/change` (signed in, needs the current password, signs out other sessions). See [Passwords](#passwords). |
 | `/properties` | Owner's properties; photo upload URLs, confirm, reorder, delete |
-| `/listings` | Public search and listing pages; owner's own listings (`/mine`), create, edit, status changes; tenant enquiries and reports on a listing |
+| `/listings` | Public search, map pins (`/map`, filter by `north`/`south`/`east`/`west`) and listing pages; owner's own listings (`/mine`), create, edit, status changes; tenant enquiries and reports on a listing |
 | `/enquiries` | Tenant's sent enquiries, owner's received enquiries, status updates |
 | `/saved-searches` | Tenant's saved searches |
 | `/leases` | Draft, edit, send, withdraw, cancel (owner); accept, decline (tenant); notice and end |
