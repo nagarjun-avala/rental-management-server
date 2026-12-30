@@ -281,6 +281,7 @@ model Property {
 
   @@index([ownerId])
   @@index([city, locality])
+  @@index([latitude, longitude])
   @@map("properties")
 }
 
