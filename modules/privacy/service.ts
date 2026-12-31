@@ -47,7 +47,7 @@ export async function exportMyData(userId: string) {
   const [
     consents, kycProfile, kycDocuments, references, properties, enquiries, savedSearches, leases, payments,
     tickets, repairBills, disputes, reviewsGiven, reviewsReceived, scoreSnapshots, scoreEvents, scoreAppeals,
-    scoreShares, notifications, notificationPreferences, emails, invites, messagesSent,
+    scoreShares, notifications, notificationPreferences, emails, invites, messagesSent, ownerExpenses,
   ] = await Promise.all([
     prisma.consentRecord.findMany({ where: { userId }, orderBy: { givenAt: "asc" } }),
     prisma.kycProfile.findUnique({ where: { userId } }),
@@ -72,6 +72,7 @@ export async function exportMyData(userId: string) {
     prisma.emailDelivery.findMany({ where: { userId }, select: { type: true, status: true, toEmail: true, sentAt: true, createdAt: true } }),
     prisma.tenantInvite.findMany({ where: { ownerId: userId }, orderBy: { createdAt: "asc" } }),
     prisma.message.findMany({ where: { senderId: userId }, select: { id: true, conversationId: true, body: true, createdAt: true }, orderBy: { createdAt: "asc" } }),
+    prisma.ownerExpense.findMany({ where: { ownerId: userId }, orderBy: { spentOn: "asc" } }),
   ]);
   return jsonSafe({
     exportedAt: new Date().toISOString(),
@@ -81,6 +82,7 @@ export async function exportMyData(userId: string) {
     consents,
     verification: { profile: kycProfile, documents: kycDocuments, references },
     properties,
+    ownerExpenses,
     enquiriesSent: enquiries,
     tenantInvites: invites,
     savedSearches,
@@ -161,6 +163,7 @@ export async function closeAccount(userId: string, password: string, meta: { app
     await tx.emailChangeRequest.deleteMany({ where: { userId } });
     // The user's own data with nothing depending on it.
     await tx.savedSearch.deleteMany({ where: { userId } });
+    await tx.ownerExpense.deleteMany({ where: { ownerId: userId } });
     await tx.notification.deleteMany({ where: { userId } });
     await tx.notificationPreference.deleteMany({ where: { userId } });
     // This phone, and any other, stops getting pushes for the closed account.
