@@ -6,7 +6,8 @@ import { runBilling } from "../modules/billing/service";
 import { api, createProperty, createRentListing, resetDb, signup } from "./helpers";
 
 const DAY = 86_400_000;
-const daysFromNow = (d: number) => new Date(Date.now() + d * DAY).toISOString().slice(0, 10);
+// Calendar dates in India time, like the server (istToday). UTC dates are a day behind from 18:30 UTC.
+const daysFromNow = (d: number) => new Date(Date.now() + 330 * 60_000 + d * DAY).toISOString().slice(0, 10);
 const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
 const tokenOf = (url: string) => url.split("/invite/")[1]!;
 
