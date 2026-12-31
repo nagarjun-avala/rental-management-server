@@ -47,7 +47,7 @@ export async function exportMyData(userId: string) {
   const [
     consents, kycProfile, kycDocuments, references, properties, enquiries, savedSearches, leases, payments,
     tickets, repairBills, disputes, reviewsGiven, reviewsReceived, scoreSnapshots, scoreEvents, scoreAppeals,
-    scoreShares, notifications, notificationPreferences, emails, invites,
+    scoreShares, notifications, notificationPreferences, emails, invites, messagesSent, ownerExpenses,
   ] = await Promise.all([
     prisma.consentRecord.findMany({ where: { userId }, orderBy: { givenAt: "asc" } }),
     prisma.kycProfile.findUnique({ where: { userId } }),
@@ -71,6 +71,8 @@ export async function exportMyData(userId: string) {
     prisma.notificationPreference.findMany({ where: { userId } }),
     prisma.emailDelivery.findMany({ where: { userId }, select: { type: true, status: true, toEmail: true, sentAt: true, createdAt: true } }),
     prisma.tenantInvite.findMany({ where: { ownerId: userId }, orderBy: { createdAt: "asc" } }),
+    prisma.message.findMany({ where: { senderId: userId }, select: { id: true, conversationId: true, body: true, createdAt: true }, orderBy: { createdAt: "asc" } }),
+    prisma.ownerExpense.findMany({ where: { ownerId: userId }, orderBy: { spentOn: "asc" } }),
   ]);
   return jsonSafe({
     exportedAt: new Date().toISOString(),
@@ -80,6 +82,7 @@ export async function exportMyData(userId: string) {
     consents,
     verification: { profile: kycProfile, documents: kycDocuments, references },
     properties,
+    ownerExpenses,
     enquiriesSent: enquiries,
     tenantInvites: invites,
     savedSearches,
@@ -89,6 +92,7 @@ export async function exportMyData(userId: string) {
     disputes,
     reviews: { given: reviewsGiven, received: reviewsReceived },
     homeTrust: { current: { score: user.trustScore, confidence: user.trustConfidence, at: user.trustScoreAt }, snapshots: scoreSnapshots, events: scoreEvents, appeals: scoreAppeals, shares: scoreShares },
+    messagesSent,
     notifications: { inApp: notifications, emailPreferences: notificationPreferences, emailsSent: emails },
   });
 }
@@ -159,6 +163,7 @@ export async function closeAccount(userId: string, password: string, meta: { app
     await tx.emailChangeRequest.deleteMany({ where: { userId } });
     // The user's own data with nothing depending on it.
     await tx.savedSearch.deleteMany({ where: { userId } });
+    await tx.ownerExpense.deleteMany({ where: { ownerId: userId } });
     await tx.notification.deleteMany({ where: { userId } });
     await tx.notificationPreference.deleteMany({ where: { userId } });
     // This phone, and any other, stops getting pushes for the closed account.
@@ -174,6 +179,8 @@ export async function closeAccount(userId: string, password: string, meta: { app
     await tx.enquiry.updateMany({ where: { fromUserId: userId }, data: { message: "[removed: account closed]", phone: null, offerNote: null } });
     await tx.enquiry.updateMany({ where: { fromUserId: userId, status: { in: ["NEW", "RESPONDED", "SHORTLISTED"] } }, data: { status: "CLOSED" } });
     await tx.scoreShare.updateMany({ where: { tenantId: userId, revokedAt: null }, data: { revokedAt: now } });
+    // Messages the user sent to owners or tenants: the text goes (the other side sees that a message was removed).
+    await tx.message.updateMany({ where: { senderId: userId }, data: { body: "[removed: account closed]" } });
     // Owners: waiting invites are called off and the invitees' contact details erased.
     await tx.tenantInvite.updateMany({ where: { ownerId: userId, status: "PENDING" }, data: { status: "CANCELLED" } });
     await tx.tenantInvite.updateMany({ where: { ownerId: userId }, data: { email: null, phone: null, name: null } });

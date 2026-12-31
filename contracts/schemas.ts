@@ -123,8 +123,9 @@ export const propertyInputSchema = z.object({
   city: z.string().trim().min(2).max(80),
   state: z.string().trim().min(2).max(80),
   pincode,
-  latitude: z.number().min(-90).max(90).optional(),
-  longitude: z.number().min(-180).max(180).optional(),
+  /** Map pin. Send both or neither; null on an edit removes the pin. Public pages round it to about 1 km. */
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
   bedrooms: z.number().int().min(0).max(20),
   bathrooms: z.number().int().min(0).max(20),
   areaSqft: z.number().int().positive().max(1_000_000).optional(),
@@ -234,17 +235,45 @@ export const listingSearchSchema = z.object({
   minOwnerRating: z.coerce.number().min(1).max(5).optional(),
   /** With minOwnerRating: also keep homes whose owner has no reviews yet. */
   includeUnratedOwners: boolParam.optional(),
+  /** Map search: only homes pinned inside this box (degrees). Send all four or none (checked by searchBoundsIssue). */
+  north: z.coerce.number().min(-90).max(90).optional(),
+  south: z.coerce.number().min(-90).max(90).optional(),
+  east: z.coerce.number().min(-180).max(180).optional(),
+  west: z.coerce.number().min(-180).max(180).optional(),
   sort: z.enum(SEARCH_SORTS).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
 });
 export type ListingSearch = z.infer<typeof listingSearchSchema>;
+
+/** Most pins GET /listings/map returns at once; zoom in to see the rest. */
+export const MAP_PIN_LIMIT = 300;
+
+/** The map box, when all four edges are given (null when none are). */
+export function searchBounds(f: Pick<ListingSearch, "north" | "south" | "east" | "west">) {
+  if (f.north == null || f.south == null || f.east == null || f.west == null) return null;
+  return { north: f.north, south: f.south, east: f.east, west: f.west };
+}
+/** Why the map box is unusable, or null. Kept out of the schema so savedSearchInputSchema can still .omit() it. */
+export function searchBoundsIssue(f: Pick<ListingSearch, "north" | "south" | "east" | "west">): string | null {
+  const given = [f.north, f.south, f.east, f.west].filter((v) => v != null).length;
+  if (given === 0) return null;
+  if (given < 4) return "Send north, south, east and west together";
+  if (f.south! > f.north!) return "south must be below north";
+  if (f.west! > f.east!) return "west must be left of east";
+  return null;
+}
 export type ListingSearchQuery = z.input<typeof listingSearchSchema>;
 
 export const savedSearchInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   filters: listingSearchSchema.omit({ page: true, pageSize: true }).partial(),
+  /** Alerts: notify me when a new home matches (bell, push, and email unless turned off). On by default. */
+  alerts: z.boolean().default(true),
 });
+export const savedSearchUpdateSchema = z
+  .object({ name: z.string().trim().min(1).max(80).optional(), alerts: z.boolean().optional() })
+  .refine((v) => v.name !== undefined || v.alerts !== undefined, { message: "Nothing to change" });
 
 // ---------- Enquiries ----------
 export const enquiryInputSchema = z.object({

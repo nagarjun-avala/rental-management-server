@@ -118,6 +118,28 @@ export interface ListingDTO {
   takedown?: { at: string; reason: string } | null;
 }
 
+/** One home on the search map (GET /listings/map). Coordinates are the public ones, rounded to about 1 km. */
+export interface MapPinDTO {
+  id: string;
+  kind: ListingKind;
+  title: string;
+  latitude: number;
+  longitude: number;
+  /** Monthly rent for RENT, sale price for SALE, in paise. */
+  pricePaise: number;
+  bedrooms: number;
+  locality: string;
+  city: string;
+  photoUrl: string | null;
+}
+export interface ListingMapDTO {
+  pins: MapPinDTO[];
+  /** Homes that match the filters and the map box (pins holds at most MAP_PIN_LIMIT of them). */
+  total: number;
+  /** Homes that match the filters but have no map pin yet (only counted without a map box). */
+  unpinned: number;
+}
+
 export interface Paginated<T> {
   items: T[];
   page: number;
@@ -243,6 +265,8 @@ export interface SavedSearchDTO {
   id: string;
   name: string;
   filters: Record<string, unknown>;
+  /** Alerts on: a new home matching these filters sends a notification. */
+  alerts: boolean;
   createdAt: string;
 }
 

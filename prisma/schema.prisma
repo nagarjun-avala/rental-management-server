@@ -142,6 +142,10 @@ model User {
   kycProfile      KycProfile?
   references      Reference[]
   consents        ConsentRecord[]
+  conversationsAsOwner  Conversation[] @relation("ConversationOwner")
+  conversationsAsTenant Conversation[] @relation("ConversationTenant")
+  messagesSent          Message[]
+  ownerExpenses         OwnerExpense[]
 
   /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
   trustScore      Int?
@@ -275,9 +279,11 @@ model Property {
   photos   PropertyPhoto[]
   listings Listing[]
   leases   Lease[]
+  ownerExpenses OwnerExpense[]
 
   @@index([ownerId])
   @@index([city, locality])
+  @@index([latitude, longitude])
   @@map("properties")
 }
 
@@ -371,9 +377,12 @@ model SavedSearch {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   name      String
   filters   Json
+  /// Alerts: notify the tenant when a newly published listing matches these filters.
+  alerts    Boolean  @default(true)
   createdAt DateTime @default(now())
 
   @@index([userId])
+  @@index([alerts])
   @@map("saved_searches")
 }
 
@@ -695,6 +704,40 @@ model RentInvoice {
   @@index([status, dueDate])
   @@index([leaseId, periodStart])
   @@map("rent_invoices")
+}
+
+/// Keep in sync with contracts OWNER_EXPENSE_CATEGORIES.
+enum OwnerExpenseCategory {
+  PROPERTY_TAX
+  SOCIETY_FEES
+  REPAIRS
+  INSURANCE
+  LOAN_INTEREST
+  UTILITIES
+  BROKERAGE
+  LEGAL
+  OTHER
+}
+
+/// Money an owner spent on one of their homes (property tax, society fees, repairs...), for the profit report.
+/// The owner's own bookkeeping: tenants never see it, and it is deleted when the owner closes their account.
+model OwnerExpense {
+  id          String               @id @default(cuid())
+  ownerId     String
+  owner       User                 @relation(fields: [ownerId], references: [id])
+  propertyId  String
+  property    Property             @relation(fields: [propertyId], references: [id])
+  category    OwnerExpenseCategory
+  /// Required for OTHER.
+  note        String?
+  amountPaise Int
+  spentOn     DateTime             @db.Date
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@index([ownerId, spentOn])
+  @@index([propertyId, spentOn])
+  @@map("owner_expenses")
 }
 
 enum UtilityKind {
@@ -1695,4 +1738,40 @@ model ReportSchedule {
   runs ReportRun[]
 
   @@map("report_schedules")
+}
+
+/// Direct messages between an owner and a tenant, outside repair tickets. One conversation per owner+tenant pair,
+/// allowed once they are linked by a lease (sent or later) or by the tenant's enquiry on one of the owner's listings.
+model Conversation {
+  id            String    @id @default(cuid())
+  ownerId       String
+  owner         User      @relation("ConversationOwner", fields: [ownerId], references: [id])
+  tenantId      String
+  tenant        User      @relation("ConversationTenant", fields: [tenantId], references: [id])
+  lastMessageAt DateTime?
+  /// Each side has read everything up to this time.
+  ownerReadAt   DateTime?
+  tenantReadAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  messages Message[]
+
+  @@unique([ownerId, tenantId])
+  @@index([ownerId, lastMessageAt])
+  @@index([tenantId, lastMessageAt])
+  @@map("conversations")
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation(fields: [senderId], references: [id])
+  body           String
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
 }

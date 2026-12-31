@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 
-export const NOTIFICATION_CATEGORIES = ["RENT_REMINDERS", "PAYMENTS", "LEASES", "MAINTENANCE", "DISPUTES", "REVIEWS", "ACCOUNT"] as const;
+export const NOTIFICATION_CATEGORIES = ["RENT_REMINDERS", "PAYMENTS", "LEASES", "MAINTENANCE", "DISPUTES", "REVIEWS", "MESSAGES", "SAVED_SEARCHES", "ACCOUNT"] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 
 export interface NotificationCategoryInfo {
@@ -13,6 +13,8 @@ export interface NotificationCategoryInfo {
   description: string;
   /** Essential categories can't be turned off. */
   essential: boolean;
+  /** Only tenants get these (e.g. saved search alerts); hidden from owners' settings. */
+  tenantOnly?: boolean;
 }
 
 export const NOTIFICATION_CATEGORY_INFO: Record<NotificationCategory, NotificationCategoryInfo> = {
@@ -22,6 +24,8 @@ export const NOTIFICATION_CATEGORY_INFO: Record<NotificationCategory, Notificati
   MAINTENANCE: { label: "Maintenance", description: "Ticket updates, visits, fixes and repair bills.", essential: false },
   DISPUTES: { label: "Disputes", description: "Disputes opened, new messages and decisions.", essential: true },
   REVIEWS: { label: "Ratings and HomeTrust", description: "New ratings, rating windows and HomeTrust changes.", essential: false },
+  MESSAGES: { label: "Messages", description: "New messages from your owner, tenant or applicant (one email until you read them).", essential: false },
+  SAVED_SEARCHES: { label: "Saved search alerts", description: "New homes that match a search you saved (turn alerts off per search on the Saved searches page).", essential: false, tenantOnly: true },
   ACCOUNT: { label: "Account and verification", description: "KYC results, listing takedowns and account changes.", essential: true },
 };
 
@@ -41,6 +45,8 @@ const PREFIX_CATEGORY: Record<string, NotificationCategory> = {
   kyc: "ACCOUNT",
   listing: "ACCOUNT",
   account: "ACCOUNT",
+  message: "MESSAGES",
+  search: "SAVED_SEARCHES",
 };
 
 export function notificationCategory(type: string): NotificationCategory {

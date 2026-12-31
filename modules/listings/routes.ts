@@ -11,6 +11,10 @@ import {
   listingStatusChangeSchema,
   listingUpdateSchema,
   LISTING_STATUSES,
+  MAP_PIN_LIMIT,
+  searchBounds,
+  searchBoundsIssue,
+  type ListingMapDTO,
   scoreBandOf,
   SCORE_SHARE_CONSENT_VERSION,
 } from "../../contracts";
@@ -23,9 +27,11 @@ import { enquiryDTO, enquiryInclude } from "../enquiries/serialize";
 import { cached, keyOf } from "../../lib/cache";
 import { config } from "../../config";
 import { invalidateListings, LISTING_NS, SEARCH_NS } from "./cache";
+import { queueSavedSearchAlerts } from "../saved-searches/alerts";
 import { buildSearch, ownerRatingWhere } from "./search";
 import { listingDTO, listingInclude } from "./serialize";
 import { z } from "zod";
+import { storage } from "../../lib/storage";
 
 export const listingsRouter = Router();
 
@@ -54,8 +60,11 @@ async function ownedListing(req: Request, id: string) {
 }
 
 // ---------- Public search ----------
-listingsRouter.get("/", optionalAuth, async (req, res) => {
+/** Parses the search filters and adds "only homes I qualify for", shared by the list and the map. */
+async function publicSearch(req: Request) {
   const f = parse(listingSearchSchema, req.query);
+  const boundsIssue = searchBoundsIssue(f);
+  if (boundsIssue) throw badRequest(boundsIssue);
   const { where, orderBy } = buildSearch(f);
   // Phase 4: "only homes I qualify for" uses the signed-in tenant's own score (no score yet = homes with no minimum).
   let mine: number | null | undefined;
@@ -64,6 +73,11 @@ listingsRouter.get("/", optionalAuth, async (req, res) => {
     mine = f.qualifyScore ?? u?.trustScore ?? null;
     (where.AND as Prisma.ListingWhereInput[]).push(mine == null ? { minScore: null } : { OR: [{ minScore: null }, { minScore: { lte: mine } }] });
   }
+  return { f, where, orderBy, mine };
+}
+
+listingsRouter.get("/", optionalAuth, async (req, res) => {
+  const { f, where, orderBy, mine } = await publicSearch(req);
   // The page is the same for everyone who sends these filters (and qualifies with the same score), so it is cached
   // by those alone: no user ID in the key, nothing viewer-specific in the body.
   // The key holds every parsed filter (minOwnerRating and includeUnratedOwners included).
@@ -82,6 +96,48 @@ listingsRouter.get("/", optionalAuth, async (req, res) => {
       rows.map(async (l) => ({ ...(await listingDTO(l)), homeRating: homeRatingOf(l.property), ownerRating: ownerRatings.get(l.property.ownerId) ?? { average: null, count: 0 } })),
     );
     return { items, page: f.page, pageSize: f.pageSize, total };
+  }, SEARCH_NS);
+  res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
+});
+
+/**
+ * Map search: the same filters as GET /listings (page and pageSize ignored), as light pins for every pinned home,
+ * at most MAP_PIN_LIMIT (sorted like the list, so the first pins are the ones the list shows first).
+ * Pins carry the public coordinates (rounded to about 1 km), never the street address. Cached like the list.
+ */
+listingsRouter.get("/map", optionalAuth, async (req, res) => {
+  const { f, where, orderBy, mine } = await publicSearch(req);
+  const { page: _p, pageSize: _s, ...filters } = f;
+  const { value, hit } = await cached(keyOf({ map: filters, mine }), config.CACHE_SEARCH_TTL_SECONDS, async (): Promise<ListingMapDTO> => {
+    const byOwner = await ownerRatingWhere(f);
+    if (byOwner) (where.AND as Prisma.ListingWhereInput[]).push(byOwner);
+    const pinned: Prisma.ListingWhereInput = { AND: [where, { property: { latitude: { not: null }, longitude: { not: null } } }] };
+    const [total, unpinned, rows] = await Promise.all([
+      prisma.listing.count({ where: pinned }),
+      searchBounds(f) ? 0 : prisma.listing.count({ where: { AND: [where, { property: { OR: [{ latitude: null }, { longitude: null }] } }] } }),
+      prisma.listing.findMany({
+        where: pinned,
+        orderBy,
+        take: MAP_PIN_LIMIT,
+        include: { property: { include: { photos: { where: { status: "READY" }, orderBy: { sortOrder: "asc" }, take: 1 } } } },
+      }),
+    ]);
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const pins = await Promise.all(
+      rows.map(async (l) => ({
+        id: l.id,
+        kind: l.kind,
+        title: l.title,
+        latitude: round(l.property.latitude!),
+        longitude: round(l.property.longitude!),
+        pricePaise: Number(l.pricePaise),
+        bedrooms: l.property.bedrooms,
+        locality: l.property.locality,
+        city: l.property.city,
+        photoUrl: l.property.photos[0] ? await storage.publicUrl(l.property.photos[0].storageKey) : null,
+      })),
+    );
+    return { pins, total, unpinned };
   }, SEARCH_NS);
   res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
 });
@@ -234,6 +290,8 @@ listingsRouter.post("/:id/status", requireAuth, requireRole("OWNER"), async (req
     include: listingInclude,
   });
   await invalidateListings();
+  // A home going live for the first time alerts tenants whose saved searches match it (in the background).
+  if (status === "ACTIVE" && !l.publishedAt) queueSavedSearchAlerts(l.id);
   res.json(await listingDTO(updated, true));
 });
 

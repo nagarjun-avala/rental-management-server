@@ -8,3 +8,5 @@ export * from "./scores";
 export * from "./trust";
 export * from "./notifications";
 export * from "./legal";
+export * from "./messages";
+export * from "./expenses";

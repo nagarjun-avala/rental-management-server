@@ -43,9 +43,15 @@ propertiesRouter.get("/", async (req, res) => {
   res.json({ items: await Promise.all(rows.map(propertyDTO)) });
 });
 
+/** A map pin needs both coordinates (or neither). */
+function checkPin(latitude: number | null | undefined, longitude: number | null | undefined) {
+  if ((latitude == null) !== (longitude == null)) throw badRequest("Send latitude and longitude together");
+}
+
 propertiesRouter.post("/", async (req, res) => {
   const me = authUser(req);
   const input = parse(propertyInputSchema, req.body);
+  checkPin(input.latitude, input.longitude);
   const p = await prisma.property.create({ data: { ...input, ownerId: me.sub }, include: { photos: true } });
   res.status(201).json(await propertyDTO(p));
 });
@@ -57,6 +63,7 @@ propertiesRouter.get("/:id", async (req, res) => {
 propertiesRouter.patch("/:id", async (req, res) => {
   const p = await ownedProperty(req, param(req, "id"));
   const input = parse(propertyUpdateSchema, req.body);
+  if (input.latitude !== undefined || input.longitude !== undefined) checkPin(input.latitude, input.longitude);
   const updated = await prisma.property.update({ where: { id: p.id }, data: input, include: { photos: true } });
   await invalidateListings();
   res.json(await propertyDTO(updated));

@@ -66,15 +66,15 @@ notificationsRouter.delete("/devices", async (req, res) => {
 // ---------- Email preferences ----------
 async function preferencesFor(userId: string): Promise<NotificationPreferencesDTO> {
   const [user, rows] = await Promise.all([
-    prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } }),
+    prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true, role: true } }),
     prisma.notificationPreference.findMany({ where: { userId } }),
   ]);
   const off = new Set(rows.filter((r) => !r.email).map((r) => r.category));
   return {
     emailAddress: user.email,
     emailDelivery: emailEnabled(),
-    categories: NOTIFICATION_CATEGORIES.map((category) => {
-      const info = NOTIFICATION_CATEGORY_INFO[category];
+    categories: NOTIFICATION_CATEGORIES.filter((category) => user.role === "TENANT" || !NOTIFICATION_CATEGORY_INFO[category].tenantOnly).map((category) => {
+      const { tenantOnly: _tenantOnly, ...info } = NOTIFICATION_CATEGORY_INFO[category];
       return { category, ...info, email: info.essential || !off.has(category) };
     }),
   };
