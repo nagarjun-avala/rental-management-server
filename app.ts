@@ -19,6 +19,7 @@ import { propertiesRouter } from "./modules/properties/routes";
 import { invoicesRouter, paymentsRouter, payoutAccountRouter } from "./modules/billing/routes";
 import { webhooksRouter } from "./modules/billing/webhooks";
 import { utilityChargesRouter } from "./modules/billing/utilities";
+import { savedHomesRouter } from "./modules/saved-homes/routes";
 import { savedSearchesRouter } from "./modules/saved-searches/routes";
 import { localUploadsEnabled, uploadsRouter } from "./modules/uploads/routes";
 import { disputesRouter } from "./modules/maintenance/disputes";
@@ -82,6 +83,7 @@ export function createApp() {
   app.use("/listings", listingsRouter);
   app.use("/enquiries", enquiriesRouter);
   app.use("/saved-searches", savedSearchesRouter);
+  app.use("/saved-homes", savedHomesRouter);
   app.use("/leases", leasesRouter);
   app.use("/invites", invitesRouter);
   // Phase 3: /leases/:id/credit, /inspections/:kind, /deposit (after leasesRouter, which owns /leases/:id itself).

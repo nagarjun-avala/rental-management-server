@@ -270,6 +270,18 @@ export interface SavedSearchDTO {
   createdAt: string;
 }
 
+/** A home the tenant saved (the heart). The listing as search shows it, plus when it was saved. */
+export interface SavedHomeDTO {
+  listing: ListingDTO;
+  savedAt: string;
+  /** False once the home is let, sold, paused or taken down: the card says it's no longer available. */
+  available: boolean;
+}
+
+export interface SavedHomesDTO {
+  items: SavedHomeDTO[];
+}
+
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown };
 }

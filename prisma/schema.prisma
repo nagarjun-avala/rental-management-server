@@ -121,6 +121,7 @@ model User {
   properties      Property[]
   enquiries       Enquiry[]
   savedSearches   SavedSearch[]
+  savedListings   SavedListing[]
   leasesAsOwner   Lease[]                  @relation("LeaseOwner")
   leasesAsTenant  Lease[]                  @relation("LeaseTenant")
   listingReports  ListingReport[]          @relation("ReportReporter")
@@ -338,6 +339,7 @@ model Listing {
   leases    Lease[]
   reports   ListingReport[]
   invites TenantInvite[]
+  savedBy SavedListing[]
 
 
   @@index([kind, status, pricePaise])
@@ -384,6 +386,20 @@ model SavedSearch {
   @@index([userId])
   @@index([alerts])
   @@map("saved_searches")
+}
+
+/// Saved homes: the heart on a listing. One row per tenant and listing; removed with either.
+model SavedListing {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listingId String
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, listingId])
+  @@index([userId, createdAt])
+  @@index([listingId])
+  @@map("saved_listings")
 }
 
 /// The anchor for Phase 2+ : rent_invoices, payments, ledger_entries, tickets, expenses and reviews all hang off a lease.

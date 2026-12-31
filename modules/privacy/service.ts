@@ -45,7 +45,7 @@ export async function exportMyData(userId: string) {
   if (!user || user.closedAt) throw notFound("User");
   const party = { OR: [{ ownerId: userId }, { tenantId: userId }] };
   const [
-    consents, kycProfile, kycDocuments, references, properties, enquiries, savedSearches, leases, payments,
+    consents, kycProfile, kycDocuments, references, properties, enquiries, savedSearches, savedHomes, leases, payments,
     tickets, repairBills, disputes, reviewsGiven, reviewsReceived, scoreSnapshots, scoreEvents, scoreAppeals,
     scoreShares, notifications, notificationPreferences, emails, invites, messagesSent, ownerExpenses,
   ] = await Promise.all([
@@ -56,6 +56,7 @@ export async function exportMyData(userId: string) {
     prisma.property.findMany({ where: { ownerId: userId }, include: { listings: true, photos: true } }),
     prisma.enquiry.findMany({ where: { fromUserId: userId }, include: { listing: { select: { id: true, title: true } } } }),
     prisma.savedSearch.findMany({ where: { userId } }),
+    prisma.savedListing.findMany({ where: { userId }, include: { listing: { select: { id: true, title: true } } } }),
     prisma.lease.findMany({ where: party, include: { property: { select: { title: true, city: true } }, invoices: true } }),
     prisma.payment.findMany({ where: { lease: party } }),
     prisma.ticket.findMany({ where: { lease: party }, include: { events: true } }),
@@ -86,6 +87,7 @@ export async function exportMyData(userId: string) {
     enquiriesSent: enquiries,
     tenantInvites: invites,
     savedSearches,
+    savedHomes,
     leases,
     payments,
     maintenance: { tickets, repairBills },
@@ -163,6 +165,7 @@ export async function closeAccount(userId: string, password: string, meta: { app
     await tx.emailChangeRequest.deleteMany({ where: { userId } });
     // The user's own data with nothing depending on it.
     await tx.savedSearch.deleteMany({ where: { userId } });
+    await tx.savedListing.deleteMany({ where: { userId } });
     await tx.ownerExpense.deleteMany({ where: { ownerId: userId } });
     await tx.notification.deleteMany({ where: { userId } });
     await tx.notificationPreference.deleteMany({ where: { userId } });
