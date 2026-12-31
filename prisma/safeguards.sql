@@ -345,3 +345,12 @@ ALTER TABLE "messages" ADD CONSTRAINT "messages_body_length"
 ALTER TABLE "conversations" DROP CONSTRAINT IF EXISTS "conversations_two_people";
 ALTER TABLE "conversations" ADD CONSTRAINT "conversations_two_people"
   CHECK ("ownerId" <> "tenantId");
+
+-- ===========================================================================
+-- Owner expenses (2026-12-31)
+-- ===========================================================================
+
+-- An expense is a positive amount; ownerExpenseInputSchema checks it first for a clear message.
+ALTER TABLE "owner_expenses" DROP CONSTRAINT IF EXISTS "owner_expenses_amount_positive";
+ALTER TABLE "owner_expenses" ADD CONSTRAINT "owner_expenses_amount_positive"
+  CHECK ("amountPaise" > 0);

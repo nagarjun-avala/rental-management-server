@@ -26,6 +26,7 @@ import { expensesRouter } from "./modules/maintenance/expenses";
 import { moveoutRouter } from "./modules/maintenance/moveout";
 import { ticketsRouter } from "./modules/maintenance/tickets";
 import { vendorsRouter } from "./modules/maintenance/vendors";
+import { ownerExpensesRouter, ownerProfitRouter } from "./modules/owner-expenses/routes";
 import { conversationsRouter } from "./modules/messages/routes";
 import { notificationsRouter } from "./modules/notifications/routes";
 import { emailRouter } from "./modules/notifications/unsubscribe";
@@ -101,6 +102,9 @@ export function createApp() {
   app.use("/leases", agreementRouter);
   app.use("/receipts", receiptsRouter);
   app.use("/reports", ownerReportsRouter);
+  // Owner expenses (property tax, society fees...) and the profit report.
+  app.use("/owner-expenses", ownerExpensesRouter);
+  app.use("/reports", ownerProfitRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/payments", paymentsRouter);
   app.use("/utility-charges", utilityChargesRouter);

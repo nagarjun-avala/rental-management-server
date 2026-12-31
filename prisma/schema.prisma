@@ -145,6 +145,7 @@ model User {
   conversationsAsOwner  Conversation[] @relation("ConversationOwner")
   conversationsAsTenant Conversation[] @relation("ConversationTenant")
   messagesSent          Message[]
+  ownerExpenses         OwnerExpense[]
 
   /// Phase 4: latest HomeTrust score (300-900) for the user's role, kept in step by modules/scores. Null until first computed.
   trustScore      Int?
@@ -278,6 +279,7 @@ model Property {
   photos   PropertyPhoto[]
   listings Listing[]
   leases   Lease[]
+  ownerExpenses OwnerExpense[]
 
   @@index([ownerId])
   @@index([city, locality])
@@ -702,6 +704,40 @@ model RentInvoice {
   @@index([status, dueDate])
   @@index([leaseId, periodStart])
   @@map("rent_invoices")
+}
+
+/// Keep in sync with contracts OWNER_EXPENSE_CATEGORIES.
+enum OwnerExpenseCategory {
+  PROPERTY_TAX
+  SOCIETY_FEES
+  REPAIRS
+  INSURANCE
+  LOAN_INTEREST
+  UTILITIES
+  BROKERAGE
+  LEGAL
+  OTHER
+}
+
+/// Money an owner spent on one of their homes (property tax, society fees, repairs...), for the profit report.
+/// The owner's own bookkeeping: tenants never see it, and it is deleted when the owner closes their account.
+model OwnerExpense {
+  id          String               @id @default(cuid())
+  ownerId     String
+  owner       User                 @relation(fields: [ownerId], references: [id])
+  propertyId  String
+  property    Property             @relation(fields: [propertyId], references: [id])
+  category    OwnerExpenseCategory
+  /// Required for OTHER.
+  note        String?
+  amountPaise Int
+  spentOn     DateTime             @db.Date
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@index([ownerId, spentOn])
+  @@index([propertyId, spentOn])
+  @@map("owner_expenses")
 }
 
 enum UtilityKind {
