@@ -81,7 +81,8 @@ describe("owner expenses and profit report", () => {
     expect(pay.status).toBeLessThan(300);
     const second = await createProperty(owner.token, { title: "1BHK Koramangala" });
     for (const [pid, category, amountPaise] of [
-      [property.id, "PROPERTY_TAX", 10_000_00],
+      // Kept below the first (prorated) rent invoice, at least ~₹9,600, so net annual value stays positive on any day.
+      [property.id, "PROPERTY_TAX", 2_000_00],
       [property.id, "LOAN_INTEREST", 5_000_00],
       [second.id, "SOCIETY_FEES", 2_500_00],
     ] as const) {
@@ -93,13 +94,13 @@ describe("owner expenses and profit report", () => {
     expect(r.status).toBe(200);
     const a = r.body.rows.find((x: { propertyId: string }) => x.propertyId === property.id);
     const b = r.body.rows.find((x: { propertyId: string }) => x.propertyId === second.id);
-    expect(a).toMatchObject({ receivedPaise: inv.totalPaise, incomePaise: inv.totalPaise, expensesPaise: 15_000_00, profitPaise: inv.totalPaise - 15_000_00 });
+    expect(a).toMatchObject({ receivedPaise: inv.totalPaise, incomePaise: inv.totalPaise, expensesPaise: 7_000_00, profitPaise: inv.totalPaise - 7_000_00 });
     expect(b).toMatchObject({ incomePaise: 0, expensesPaise: 2_500_00, profitPaise: -2_500_00 });
-    expect(r.body.totals).toMatchObject({ incomePaise: inv.totalPaise, expensesPaise: 17_500_00, byCategory: { PROPERTY_TAX: 10_000_00, LOAN_INTEREST: 5_000_00, SOCIETY_FEES: 2_500_00 } });
+    expect(r.body.totals).toMatchObject({ incomePaise: inv.totalPaise, expensesPaise: 9_500_00, byCategory: { PROPERTY_TAX: 2_000_00, LOAN_INTEREST: 5_000_00, SOCIETY_FEES: 2_500_00 } });
     const thisMonth = r.body.months.find((m: { month: string }) => m.month === today.slice(0, 7));
-    expect(thisMonth).toMatchObject({ incomePaise: inv.totalPaise, expensesPaise: 17_500_00 });
+    expect(thisMonth).toMatchObject({ incomePaise: inv.totalPaise, expensesPaise: 9_500_00 });
     expect(r.body.months.length).toBeLessThanOrEqual(12);
-    const nav = inv.totalPaise - 10_000_00;
+    const nav = inv.totalPaise - 2_000_00;
     expect(r.body.taxView).toMatchObject({ netAnnualValuePaise: nav, standardDeductionPaise: Math.round(nav * 0.3), loanInterestPaise: 5_000_00, incomeFromHousePropertyPaise: nav - Math.round(nav * 0.3) - 5_000_00 });
 
     // One home only.
