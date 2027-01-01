@@ -63,6 +63,7 @@ The image sets `NODE_ENV=production`, so it needs the production settings (S3 st
 | `npm run db:safeguards` | Apply `prisma/safeguards.sql` (reads `.env` if present). Safe to run again |
 | `npm run db:safeguards:start` | Same, from the compiled build (`dist/scripts/db-safeguards.js`), for Render's start command |
 | `npm run db:seed` | Load demo data (known passwords, including a demo super admin). Refuses `NODE_ENV=production` and any non-local `DATABASE_URL`; set `ALLOW_DEMO_SEED=yes` to seed a throwaway remote database on purpose |
+| `npm run db:seed:history` | Two years of history for trying every feature locally: 5 owners, 18 tenants, one admin per role, leases from enquiry to deposit refund, rent and proofs, late fees, tickets, repair bills, disputes, reviews, KYC, HomeTrust appeals, messages, admin actions. Built by replaying each day through the real API on a moved clock (about 3 minutes). Empty database only; `-- --reset` wipes every table first. Same refusals as `db:seed`. Logins are printed at the end (password `password123`) |
 | `npm run worker` | BullMQ worker: runs billing daily on `BILLING_CRON` (India time) |
 | `POST /cron/:task` | Runs one worker task over HTTP when there is no worker (Render free plan). Off unless `CRON_SECRET` is set; called by `.github/workflows/scheduled-jobs.yml`. See "Scheduled jobs without a worker" |
 | `npm run worker:start` | Compiled worker (`dist/worker.js`) |
