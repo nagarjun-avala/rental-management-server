@@ -20,6 +20,7 @@
     "db:safeguards": "tsx scripts/db-safeguards.ts",
     "db:safeguards:start": "node dist/scripts/db-safeguards.js",
     "db:seed": "tsx --env-file=.env prisma/seed.ts",
+    "db:seed:history": "tsx --env-file=.env prisma/seed-history.ts",
     "postinstall": "prisma generate",
     "worker": "tsx --env-file=.env worker.ts",
     "worker:start": "node dist/worker.js",
